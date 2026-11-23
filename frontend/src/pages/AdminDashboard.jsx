@@ -9,27 +9,73 @@ const AdminDashboard = () => {
   const socket = useSocket();
   const location = useLocation();
   const [orders, setOrders] = useState([]);
+  const [todaysSales, setTodaysSales] = useState(0);
   const [menuItems, setMenuItems] = useState([]);
   const [serviceRequests, setServiceRequests] = useState([]);
 
-  useEffect(() => {
-    API.get('/orders').then((res) => setOrders(res.data)).catch(console.error);
-    API.get('/menu').then((res) => {
-      const allItems = res.data.flatMap((cat) => cat.menuItems || []);
-      setMenuItems(allItems);
-    }).catch(console.error);
+  const fetchTodaySales = () => {
+    API.get('/orders/total-sales')
+      .then((res) => {
+        setTodaysSales(res.data.totalSale || 0);
+      })
+      .catch(console.error);
+  };
 
-    if (socket) {
-      socket.emit('join_dashboard', 'admin');
-      socket.on('new_order', (newOrder) => setOrders((prev) => [newOrder, ...prev]));
-      socket.on('order_status_updated', (updatedOrder) => {
-        setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)));
-      });
-      socket.on('new_service_request', (req) => setServiceRequests((prev) => [req, ...prev]));
-    }
+  useEffect(() => {
+    API.get('/orders')
+      .then((res) => {
+        const orderList = Array.isArray(res.data) ? res.data : res.data.orders || [];
+        setOrders(orderList);
+      })
+      .catch(console.error);
+
+    fetchTodaySales();
+
+    API.get('/menu')
+      .then((res) => {
+        const categories = Array.isArray(res.data) ? res.data : res.data.data || [];
+        const allItems = categories.flatMap((cat) => cat.menuItems || []);
+        setMenuItems(allItems);
+      })
+      .catch(console.error);
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+
+    socket.emit('join_dashboard', 'admin');
+
+    const handleNewOrder = (newOrder) => {
+      setOrders((prev) => [newOrder, ...prev]);
+      if (newOrder.isPaid) {
+        fetchTodaySales();
+      }
+    };
+
+    const handleOrderUpdated = (updatedOrder) => {
+      setOrders((prev) =>
+        prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+      );
+      if (updatedOrder.isPaid) {
+        fetchTodaySales();
+      }
+    };
+
+    const handleServiceRequest = (req) => {
+      setServiceRequests((prev) => [req, ...prev]);
+    };
+
+    socket.on('new_order', handleNewOrder);
+    socket.on('order_status_updated', handleOrderUpdated);
+    socket.on('new_service_request', handleServiceRequest);
+
+    return () => {
+      socket.off('new_order', handleNewOrder);
+      socket.off('order_status_updated', handleOrderUpdated);
+      socket.off('new_service_request', handleServiceRequest);
+    };
   }, [socket]);
 
-  const totalRevenue = orders.reduce((acc, curr) => acc + Number(curr.totalAmount || 0), 0);
   const pendingOrders = orders.filter((o) => o.status === 'PENDING').length;
 
   // Title generation from path name
@@ -68,7 +114,9 @@ const AdminDashboard = () => {
             <div className="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-4 sm:p-5 flex items-center justify-between">
               <div>
                 <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Sales</p>
-                <h3 className="text-xl sm:text-2xl font-black text-emerald-400 mt-1">৳{totalRevenue}</h3>
+                <h3 className="text-xl sm:text-2xl font-black text-emerald-400 mt-1">
+                  ৳{Number(todaysSales || 0).toLocaleString()}
+                </h3>
               </div>
               <div className="bg-emerald-500/10 p-2.5 sm:p-3 rounded-xl border border-emerald-500/20 text-emerald-400">
                 <DollarSign size={22} className="sm:w-6 sm:h-6" />

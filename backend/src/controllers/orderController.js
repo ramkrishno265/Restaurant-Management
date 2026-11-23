@@ -224,6 +224,43 @@ exports.getActiveOrders = async (req, res) => {
 };
 
 exports.getOrders = exports.getActiveOrders;
+exports.getAllOrders = async (req, res) => {
+  try {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+
+    const todayOrders = await prisma.order.findMany({
+      where: {
+        createdAt: {
+          gte: startOfDay,
+        },
+        isPaid: true,
+      },
+      include: {
+        table: true,
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+    });
+
+    const totalSale = todayOrders.reduce((sum, order) => {
+      return sum + Number(order.totalAmount || 0);
+    }, 0);
+
+    res.status(200).json({
+      totalOrders: todayOrders.length,
+      totalSale,
+      orders: todayOrders,
+    });
+  } catch (error) {
+    res.status(500).json({
+      message: "আজকের পেইড অর্ডার লোড করতে সমস্যা হয়েছে",
+      error: error.message,
+    });
+  }
+};
+
 
 // ৫. Update Order Status
 exports.updateOrderStatus = async (req, res) => {
