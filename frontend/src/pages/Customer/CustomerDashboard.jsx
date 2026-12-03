@@ -250,19 +250,25 @@ const CustomerDashboard = () => {
     }, [tableId, restaurantId, storageSuffix, fetchMenu, fetchActiveOrders, handleForceLogout]);
 
     // ⚡ SOCKET: রুম জয়েন + লাইভ ইভেন্ট (আলাদা effect, তাই socket বদলালে verify/menu আবার চলবে না)
+    // ⚡ SOCKET: রুম জয়েন + লাইভ ইভেন্ট
     useEffect(() => {
         if (!socket || !tableId) return;
 
-        // backend table_${tableNumber} আর table_${tableId} দুই রুমেই ইভেন্ট পাঠায়, তাই সবগুলোতেই জয়েন করি
         const joinTableRooms = () => {
             const info = customerInfoRef.current || {};
+            const effectiveRestaurantId = restaurantId || info.restaurantId || null;
+
             const rooms = new Set([`table_${String(tableId)}`]);
             if (info.tableId) rooms.add(`table_${String(info.tableId)}`);
             if (info.tableNumber) rooms.add(`table_${String(info.tableNumber)}`);
+
             rooms.forEach((room) => socket.emit('join_table', room));
+
+            if (effectiveRestaurantId) {
+                socket.emit('join_restaurant', `restaurant_${effectiveRestaurantId}`);
+            }
         };
 
-        // পেজ রিফ্রেশ / reconnect হলে আবার জয়েন + মিস হওয়া আপডেট ধরতে রি-ফেচ
         const handleConnect = () => {
             joinTableRooms();
             fetchActiveOrders();
@@ -271,8 +277,8 @@ const CustomerDashboard = () => {
         if (socket.connected) joinTableRooms();
         socket.on('connect', handleConnect);
 
-        // এই ইভেন্ট কি আমার টেবিলের? (URL tableId, DB tableId, tableNumber — যেকোনোটা মিললেই)
         const isMyTable = (data) => {
+            if (!data) return false;
             const info = customerInfoRef.current || {};
 
             const eventRestaurantId = data?.restaurantId ?? data?.table?.restaurantId;
@@ -291,14 +297,24 @@ const CustomerDashboard = () => {
                     .filter((v) => v !== undefined && v !== null && v !== '')
                     .map(String)
             );
-            const incoming = [data?.tableId, data?.tableNumber, data?.table?.id, data?.table?.tableNumber]
+            const incoming = [
+                data?.tableId,
+                data?.tableNumber,
+                data?.table?.id,
+                data?.table?.tableNumber
+            ]
                 .filter((v) => v !== undefined && v !== null && v !== '')
                 .map(String);
+
+            // incoming ফাঁকা হলে (যেমন কিছু ইভেন্টে শুধু orderId থাকে) activeOrders-এ ওই orderId আছে কি না দেখা
+            if (incoming.length === 0 && (data?.orderId || data?.id)) {
+                const oid = String(data.orderId ?? data.id);
+                return activeOrdersRef.current.some((o) => String(o.id) === oid);
+            }
 
             return incoming.some((v) => mine.has(v));
         };
 
-        // order_status_updated আর orderStatusUpdated — দুটোর জন্যই একই handler
         const handleStatusUpdate = (data) => {
             console.log('📡 order status event:', data);
             if (!isMyTable(data)) return;
@@ -315,7 +331,6 @@ const CustomerDashboard = () => {
                 addServedOrder({ ...known, status: 'SERVED' });
             }
 
-            // লিস্টে নেই এমন অর্ডারের আপডেট এলে (নতুন অর্ডার ইত্যাদি) সরাসরি রি-ফেচ
             if (!known && data.status !== 'SERVED' && data.status !== 'CANCELLED') {
                 fetchActiveOrders();
                 return;
@@ -326,19 +341,26 @@ const CustomerDashboard = () => {
                 if (data.status === 'SERVED' || data.status === 'CANCELLED') {
                     updatedList = prev.filter((o) => String(o.id) !== String(targetId));
                 } else {
-                    updatedList = prev.map((o) =>
-                        String(o.id) === String(targetId)
-                            ? {
-                                ...o,
-                                status: data.status,
-                                cookingStartedAt:
-                                    data.cookingStartedAt ||
-                                    o.cookingStartedAt ||
-                                    (data.status === 'COOKING' ? new Date().toISOString() : null),
-                                estimatedMinutes: data.estimatedMinutes ?? o.estimatedMinutes
-                            }
-                            : o
-                    );
+                    updatedList = prev.map((o) => {
+                        if (String(o.id) !== String(targetId)) return o;
+
+                        const nextEstimated =
+                            data.estimatedMinutes !== undefined && data.estimatedMinutes !== null
+                                ? Number(data.estimatedMinutes)
+                                : o.estimatedMinutes;
+
+                        const nextCookingStart =
+                            data.cookingStartedAt ||
+                            o.cookingStartedAt ||
+                            (data.status === 'COOKING' ? new Date().toISOString() : null);
+
+                        return {
+                            ...o,
+                            status: data.status,
+                            estimatedMinutes: nextEstimated,
+                            cookingStartedAt: nextCookingStart,
+                        };
+                    });
                 }
 
                 activeOrdersRef.current = updatedList;
@@ -347,8 +369,6 @@ const CustomerDashboard = () => {
             });
         };
 
-        // backend new_order-এ raw Prisma অর্ডার পাঠায় (orderItems), যেটা আমাদের formatted shape (items) থেকে আলাদা।
-        // তাই সরাসরি state-এ না বসিয়ে রি-ফেচ করি।
         const handleNewOrder = (newOrder) => {
             if (!isMyTable({ ...newOrder, tableNumber: newOrder?.table?.tableNumber ?? newOrder?.tableNumber })) {
                 return;
@@ -356,8 +376,10 @@ const CustomerDashboard = () => {
             fetchActiveOrders();
         };
 
-        // ⚡ এডমিন ক্লিয়ার করলে ইনস্ট্যান্ট সকেট লগআউট
-        const handleTableCleared = () => {
+        const handleTableCleared = (data) => {
+            if (data && (data.restaurantId || data.tableId || data.tableNumber)) {
+                if (!isMyTable(data)) return;
+            }
             console.log('⚡ Table cleared event received live!');
             handleForceLogout();
             alert('⚠️ আপনার টেবিল সেশনটি Admin কর্তৃক ক্লিয়ার করা হয়েছে!');
@@ -373,6 +395,7 @@ const CustomerDashboard = () => {
         socket.on('order_status_updated', handleStatusUpdate);
         socket.on('orderStatusUpdated', handleStatusUpdate);
         socket.on('new_order', handleNewOrder);
+        socket.on('newOrder', handleNewOrder);
         socket.on('table_cleared', handleTableCleared);
         socket.on('menu_updated', handleMenuUpdated);
 
@@ -381,6 +404,7 @@ const CustomerDashboard = () => {
             socket.off('order_status_updated', handleStatusUpdate);
             socket.off('orderStatusUpdated', handleStatusUpdate);
             socket.off('new_order', handleNewOrder);
+            socket.off('newOrder', handleNewOrder);
             socket.off('table_cleared', handleTableCleared);
             socket.off('menu_updated', handleMenuUpdated);
         };
@@ -390,6 +414,7 @@ const CustomerDashboard = () => {
         restaurantId,
         customerInfo.tableId,
         customerInfo.tableNumber,
+        customerInfo.restaurantId,
         storageSuffix,
         fetchActiveOrders,
         fetchMenu,
