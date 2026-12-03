@@ -1,19 +1,54 @@
 import React, { useState } from 'react';
-import { NavLink } from 'react-router-dom';
-import { 
-  ShoppingBag, 
-  Utensils, 
-  Table, 
-  Bell, 
-  LogOut, 
+import { NavLink, useNavigate } from 'react-router-dom';
+import {
+  ShoppingBag,
+  Utensils,
+  Table,
+  Bell,
+  LogOut,
   ChefHat,
   ChevronRight,
   Menu,
   X
 } from 'lucide-react';
 
-const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
+const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0, onLogout }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const navigate = useNavigate();
+
+  // localStorage থেকে লগইন করা ইউজার ও রেস্তোরাঁর তথ্য নিরাপদে বের করা
+  const getSavedUser = () => {
+    try {
+      return JSON.parse(localStorage.getItem('user') || 'null');
+    } catch {
+      return null;
+    }
+  };
+
+  const savedUser = getSavedUser();
+  const displayName = savedUser?.fullName || 'Manager';
+  const displayRole = savedUser?.role || 'Admin Privileges';
+  const restaurantName = savedUser?.restaurant?.name || 'FoodieResto';
+  const initials = displayName
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join('') || 'AD';
+
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('user');
+
+    if (typeof onLogout === 'function') {
+      onLogout();
+    }
+
+    setIsOpen(false);
+    // আপনার অ্যাপের লগইন রাউট যদি '/admin/login' বা '/' হয়, প্রয়োজন অনুযায়ী সেটি ব্যবহার করুন
+    navigate('/login', { replace: true });
+  };
 
   const menuItems = [
     {
@@ -42,7 +77,7 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
     },
   ];
 
-  const toggleSidebar = () => setIsOpen(!isOpen);
+  const toggleSidebar = () => setIsOpen((prev) => !prev);
 
   return (
     <>
@@ -53,12 +88,15 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
             <ChefHat size={20} />
           </div>
           <div>
-            <h2 className="text-base font-bold text-white leading-tight">FoodieResto</h2>
+            <h2 className="text-base font-bold text-white leading-tight truncate max-w-[170px]">
+              {restaurantName}
+            </h2>
             <p className="text-[10px] text-orange-400 font-medium">Admin Panel</p>
           </div>
         </div>
-        
+
         <button
+          type="button"
           onClick={toggleSidebar}
           className="text-slate-300 p-2 rounded-lg bg-slate-900 border border-slate-800 hover:text-white"
         >
@@ -83,20 +121,23 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
         {/* Top Header / Logo */}
         <div>
           <div className="p-6 border-b border-slate-800/80 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="bg-orange-600 p-2.5 rounded-xl text-white shadow-lg shadow-orange-600/30">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="bg-orange-600 p-2.5 rounded-xl text-white shadow-lg shadow-orange-600/30 shrink-0">
                 <ChefHat size={24} />
               </div>
-              <div>
-                <h2 className="text-lg font-bold text-white tracking-wide leading-tight">FoodieResto</h2>
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-white tracking-wide leading-tight truncate">
+                  {restaurantName}
+                </h2>
                 <p className="text-xs text-orange-400 font-medium">Admin & Kitchen Panel</p>
               </div>
             </div>
 
             {/* Close button inside sidebar on mobile */}
             <button
+              type="button"
               onClick={() => setIsOpen(false)}
-              className="md:hidden text-slate-400 hover:text-white"
+              className="md:hidden text-slate-400 hover:text-white shrink-0"
             >
               <X size={20} />
             </button>
@@ -115,7 +156,7 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
                 <NavLink
                   key={item.path}
                   to={item.path}
-                  onClick={() => setIsOpen(false)} // Mobile-এ মেনুতে ক্লিক করলে সাইডবার বন্ধ হবে
+                  onClick={() => setIsOpen(false)}
                   className={({ isActive }) =>
                     `w-full flex items-center justify-between px-3.5 py-3 rounded-xl font-semibold text-sm transition-all duration-200 ${
                       isActive
@@ -126,14 +167,19 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
                 >
                   {({ isActive }) => (
                     <>
-                      <div className="flex items-center gap-3">
-                        <Icon size={18} className={isActive ? 'text-white' : 'text-slate-400'} />
-                        <span>{item.label}</span>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Icon
+                          size={18}
+                          className={isActive ? 'text-white shrink-0' : 'text-slate-400 shrink-0'}
+                        />
+                        <span className="truncate">{item.label}</span>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 shrink-0">
                         {item.badge && (
-                          <span className={`text-[11px] font-black px-2 py-0.5 rounded-full ${item.badgeColor}`}>
+                          <span
+                            className={`text-[11px] font-black px-2 py-0.5 rounded-full ${item.badgeColor}`}
+                          >
                             {item.badge}
                           </span>
                         )}
@@ -149,19 +195,22 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0 }) => {
 
         {/* Bottom Profile Section */}
         <div className="p-4 border-t border-slate-800/80">
-          <div className="bg-slate-900 border border-slate-800 p-3 rounded-xl flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center font-bold text-orange-400 text-sm">
-                AD
+          <div className="bg-slate-900 border border-slate-800 p-3 rounded-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center font-bold text-orange-400 text-sm shrink-0">
+                {initials}
               </div>
-              <div>
-                <p className="text-sm font-bold text-slate-200">Manager</p>
-                <p className="text-[11px] text-slate-500">Admin Privileges</p>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-200 truncate">{displayName}</p>
+                <p className="text-[11px] text-slate-500 truncate">{displayRole}</p>
               </div>
             </div>
-            <button 
-              title="Logout" 
-              className="text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition"
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Logout"
+              className="text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer shrink-0"
             >
               <LogOut size={18} />
             </button>

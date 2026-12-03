@@ -1,13 +1,22 @@
 import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import API from '../../services/api';
 import { Utensils, User, Phone, Sparkles, AlertCircle } from 'lucide-react';
 
-const CustomerLoginModal = ({ tableId, isOpen, onSuccess }) => {
+const CustomerLoginModal = ({ tableId, restaurantId: propRestaurantId, isOpen, onSuccess }) => {
+  const [searchParams] = useSearchParams();
   const [customerInfo, setCustomerInfo] = useState({ name: '', phone: '' });
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   if (!isOpen) return null;
+
+  // Prop থেকে অথবা URL (?restaurantId=1) থেকে restaurantId নেওয়া
+  const rawRestaurantId = propRestaurantId || searchParams.get('restaurantId');
+  const restaurantId = rawRestaurantId ? Number(rawRestaurantId) : null;
+
+  // রেস্তোরাঁ ভিত্তিক আলাদা localStorage key
+  const storageSuffix = restaurantId ? `${restaurantId}_${tableId}` : `${tableId}`;
 
   const handleSaveCustomerInfo = async (e) => {
     e.preventDefault();
@@ -21,14 +30,17 @@ const CustomerLoginModal = ({ tableId, isOpen, onSuccess }) => {
     try {
       setLoading(true);
 
-      // লোকাল স্টোরেজে পূর্বে থাকা টোকেনটি চেক করা (রিফ্রেশ হ্যান্ডেলিংয়ের জন্য)
-      const existingToken = localStorage.getItem(`table_token_${tableId}`);
+      // লোকাল স্টোরেজে পূর্বে থাকা টোকেনটি চেক করা (রিফ্রেশ হ্যান্ডেলিংয়ের জন্য)
+      const existingToken =
+        localStorage.getItem(`table_token_${storageSuffix}`) ||
+        localStorage.getItem(`table_token_${tableId}`);
 
       const res = await API.post(
         `/tables/${tableId}/occupy`,
         {
           name: customerInfo.name.trim(),
           phone: customerInfo.phone.trim(),
+          ...(restaurantId ? { restaurantId } : {}),
         },
         {
           headers: {
@@ -38,19 +50,30 @@ const CustomerLoginModal = ({ tableId, isOpen, onSuccess }) => {
       );
 
       if (res.data.success) {
+        const activeToken = res.data.token || existingToken;
+        const resolvedRestaurantId = res.data.table?.restaurantId || restaurantId;
+
         // ১. ব্যাকএন্ড থেকে আসা নতুন Session Token সেভ করা
-        if (res.data.token) {
-          localStorage.setItem(`table_token_${tableId}`, res.data.token);
+        if (activeToken) {
+          localStorage.setItem(`table_token_${storageSuffix}`, activeToken);
+          localStorage.setItem(`table_token_${tableId}`, activeToken); // ব্যাকওয়ার্ড কম্প্যাটিবিলিটির জন্য
         }
 
-        // ২. কাস্টমারের নাম ও ফোন সেভ করা
+        // ২. কাস্টমারের নাম, ফোন ও restaurantId সেভ করা
         const updatedCustomerData = {
-          ...customerInfo,
-          token: res.data.token || existingToken,
+          name: customerInfo.name.trim(),
+          phone: customerInfo.phone.trim(),
+          token: activeToken,
+          restaurantId: resolvedRestaurantId,
+          tableId: res.data.table?.id || tableId,
         };
+
+        localStorage.setItem(
+          `customer_table_${storageSuffix}`,
+          JSON.stringify(updatedCustomerData)
+        );
         localStorage.setItem(`customer_table_${tableId}`, JSON.stringify(updatedCustomerData));
 
-        // Parent Component-এ ডেটা পাস করা
         if (onSuccess) {
           onSuccess(updatedCustomerData);
         }
@@ -58,8 +81,10 @@ const CustomerLoginModal = ({ tableId, isOpen, onSuccess }) => {
     } catch (err) {
       if (err.response && err.response.status === 403) {
         setErrorMessage('❌ এই টেবিলটিতে এখন অন্য কাস্টমার আছেন! দয়া করে অন্য টেবিলে বসুন অথবা ওয়েটার ডাকুন।');
+      } else if (err.response && err.response.status === 404) {
+        setErrorMessage('❌ এই টেবিলটি খুঁজে পাওয়া যায়নি। সঠিক QR কোড স্ক্যান করুন।');
       } else {
-        setErrorMessage('টেবিল সেটিংসে সমস্যা হয়েছে। পুনরায় চেষ্টা করুন।');
+        setErrorMessage(err.response?.data?.message || 'টেবিল সেটিংসে সমস্যা হয়েছে। পুনরায় চেষ্টা করুন।');
       }
     } finally {
       setLoading(false);

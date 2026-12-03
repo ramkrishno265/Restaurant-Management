@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import API from '../../services/api';
 import { useSocket } from '../../context/SocketContext';
 import {
@@ -29,18 +30,33 @@ const PAYMENT_METHODS = [
 ];
 
 const AdminTables = () => {
+  const outletContext = useOutletContext() || {};
+  const socket = useSocket();
+
+  const getActiveRestaurantId = useCallback(() => {
+    if (outletContext.restaurantId) return Number(outletContext.restaurantId);
+    try {
+      const savedUser = JSON.parse(localStorage.getItem('user') || 'null');
+      const id = savedUser?.restaurantId || savedUser?.restaurant?.id;
+      return id ? Number(id) : null;
+    } catch {
+      return null;
+    }
+  }, [outletContext.restaurantId]);
+
+  const restaurantId = getActiveRestaurantId();
+
   const [tables, setTables] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-
-  const socket = useSocket();
 
   // Add table modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newTableNumber, setNewTableNumber] = useState('');
   const [newCapacity, setNewCapacity] = useState('4');
+  const [isCreating, setIsCreating] = useState(false);
 
-  // Bill state: { [tableId]: { total, orderCount, isPaid } }
+  // Bill state: { [tableId]: { total, dueAmount, orderCount, isPaid } }
   const [billMap, setBillMap] = useState({});
 
   // Payment modal state
@@ -49,28 +65,35 @@ const AdminTables = () => {
   const [isPaying, setIsPaying] = useState(false);
 
   // ---------- Bill fetch ----------
-  const fetchBill = useCallback(async (tableId) => {
-    try {
-      const res = await API.get(`/tables/${tableId}/bill`);
-      const d = res.data?.data || res.data || {};
-      setBillMap((prev) => ({
-        ...prev,
-        [tableId]: {
-          total: Number(d.total || 0),
-          dueAmount: Number(d.dueAmount ?? d.total ?? 0),
-          orderCount: Number(d.orderCount || 0),
-          isPaid: Boolean(d.isPaid),
-        },
-      }));
-    } catch (err) {
-      console.error('Fetch bill error:', err);
-    }
-  }, []);
+  const fetchBill = useCallback(
+    async (tableId) => {
+      try {
+        const res = await API.get(`/tables/${tableId}/bill`, {
+          params: restaurantId ? { restaurantId } : undefined,
+        });
+        const d = res.data?.data || res.data || {};
+        setBillMap((prev) => ({
+          ...prev,
+          [tableId]: {
+            total: Number(d.total || 0),
+            dueAmount: Number(d.dueAmount ?? d.total ?? 0),
+            orderCount: Number(d.orderCount || 0),
+            isPaid: Boolean(d.isPaid),
+          },
+        }));
+      } catch (err) {
+        console.error('Fetch bill error:', err);
+      }
+    },
+    [restaurantId]
+  );
 
   const fetchTables = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await API.get('/tables');
+      const res = await API.get('/tables', {
+        params: restaurantId ? { restaurantId } : undefined,
+      });
       const list = Array.isArray(res.data) ? res.data : res.data?.data || [];
       setTables(list);
       list.filter((t) => t.isOccupied).forEach((t) => fetchBill(t.id));
@@ -79,7 +102,7 @@ const AdminTables = () => {
     } finally {
       setLoading(false);
     }
-  }, [fetchBill]);
+  }, [fetchBill, restaurantId]);
 
   useEffect(() => {
     fetchTables();
@@ -89,9 +112,16 @@ const AdminTables = () => {
   useEffect(() => {
     if (!socket) return;
 
-    socket.emit('join_admin');
+    socket.emit('join_admin', restaurantId ? { restaurantId } : undefined);
+
+    const isSameTenant = (payload) => {
+      if (!restaurantId || !payload?.restaurantId) return true;
+      return Number(payload.restaurantId) === Number(restaurantId);
+    };
 
     const handleTableUpdated = (updatedTable) => {
+      if (!isSameTenant(updatedTable)) return;
+
       setTables((prev) =>
         prev.map((t) =>
           t.id === updatedTable.id || String(t.tableNumber) === String(updatedTable.tableNumber)
@@ -102,8 +132,9 @@ const AdminTables = () => {
       if (updatedTable?.id && updatedTable.isOccupied) fetchBill(updatedTable.id);
     };
 
-    // Order change hole oi table-er bill refresh
     const handleOrderChange = (data) => {
+      if (!isSameTenant(data)) return;
+
       const tableNumber = String(
         data?.tableNumber || data?.table?.tableNumber || data?.tableId || ''
       );
@@ -125,19 +156,22 @@ const AdminTables = () => {
       socket.off('new_order', handleOrderChange);
       socket.off('order_status_updated', handleOrderChange);
     };
-  }, [socket, fetchBill]);
+  }, [socket, fetchBill, restaurantId]);
 
   // ---------- Handlers ----------
   const handleAddTable = async (e) => {
     e.preventDefault();
-    if (!newTableNumber) return;
+    if (!newTableNumber.trim() || isCreating) return;
 
+    setIsCreating(true);
     try {
       const res = await API.post('/tables', {
-        tableNumber: newTableNumber,
-        capacity: parseInt(newCapacity),
+        tableNumber: newTableNumber.trim(),
+        capacity: parseInt(newCapacity, 10),
+        ...(restaurantId ? { restaurantId } : {}),
       });
-      setTables((prev) => [...prev, res.data]);
+      const createdTable = res.data?.table || res.data?.data || res.data;
+      setTables((prev) => [...prev, createdTable]);
       alert('Table created successfully!');
       setNewTableNumber('');
       setNewCapacity('4');
@@ -148,6 +182,8 @@ const AdminTables = () => {
         return;
       }
       alert(err.response?.data?.message || 'Failed to create table!');
+    } finally {
+      setIsCreating(false);
     }
   };
 
@@ -161,12 +197,21 @@ const AdminTables = () => {
     if (!window.confirm(msg)) return;
 
     try {
-      const res = await API.patch(`/tables/${table.id}/clear`);
-      if (res.data.success) {
+      const res = await API.patch(
+        `/tables/${table.id}/clear`,
+        restaurantId ? { restaurantId } : {}
+      );
+      if (res.data?.success !== false) {
         setTables((prev) =>
           prev.map((t) =>
             t.id === table.id
-              ? { ...t, isOccupied: false, currentCustomerName: null, currentCustomerPhone: null, sessionToken: null }
+              ? {
+                  ...t,
+                  isOccupied: false,
+                  currentCustomerName: null,
+                  currentCustomerPhone: null,
+                  sessionToken: null,
+                }
               : t
           )
         );
@@ -178,7 +223,7 @@ const AdminTables = () => {
       }
     } catch (err) {
       console.error('Clear table failed:', err);
-      alert('টেবিল ফাঁকা করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+      alert(err.response?.data?.message || 'টেবিল ফাঁকা করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
     }
   };
 
@@ -191,10 +236,17 @@ const AdminTables = () => {
     if (!payTable || isPaying) return;
     setIsPaying(true);
     try {
-      await API.patch(`/tables/${payTable.id}/pay`, { method: payMethod });
+      await API.patch(`/tables/${payTable.id}/pay`, {
+        method: payMethod,
+        ...(restaurantId ? { restaurantId } : {}),
+      });
       setBillMap((prev) => ({
         ...prev,
-        [payTable.id]: { ...(prev[payTable.id] || { total: 0, orderCount: 0 }), isPaid: true },
+        [payTable.id]: {
+          ...(prev[payTable.id] || { total: 0, dueAmount: 0, orderCount: 0 }),
+          dueAmount: 0,
+          isPaid: true,
+        },
       }));
       setPayTable(null);
     } catch (err) {
@@ -208,20 +260,27 @@ const AdminTables = () => {
   const handleDeleteTable = async (id) => {
     if (!window.confirm('আপনি কি নিশ্চিত যে এই টেবিলটি মুছে ফেলতে চান?')) return;
     try {
-      await API.delete(`/tables/${id}`);
+      await API.delete(`/tables/${id}`, {
+        params: restaurantId ? { restaurantId } : undefined,
+        data: restaurantId ? { restaurantId } : undefined,
+      });
       setTables((prev) => prev.filter((t) => t.id !== id));
     } catch (err) {
-      setTables((prev) => prev.filter((t) => t.id !== id));
+      console.error('Delete table failed:', err);
+      alert(err.response?.data?.message || 'টেবিল মুছে ফেলা যায়নি।');
     }
   };
 
   const copyQRLink = (tableNumber) => {
-    const url = `${window.location.origin}/table/${tableNumber}`;
+    const query = restaurantId ? `?restaurantId=${restaurantId}` : '';
+    const url = `${window.location.origin}/table/${tableNumber}${query}`;
     navigator.clipboard.writeText(url);
     alert(`টেবিল #${tableNumber}-এর লিঙ্ক কপি হয়েছে:\n${url}`);
   };
 
-  const filteredTables = tables.filter((t) => t.tableNumber.toString().includes(searchQuery));
+  const filteredTables = tables.filter((t) =>
+    t.tableNumber.toString().toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
   // ---------- Bill block (card-er bhetore) ----------
   const renderBillSection = (table) => {
@@ -261,6 +320,7 @@ const AdminTables = () => {
 
         <div className="grid grid-cols-2 gap-2">
           <button
+            type="button"
             onClick={() => openPayModal(table)}
             disabled={orderCount === 0 || isPaid || (bill?.dueAmount ?? total) <= 0}
             className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed active:scale-95 text-white text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition shadow"
@@ -268,6 +328,7 @@ const AdminTables = () => {
             <Wallet size={13} /> {isPaid ? 'Paid' : 'Payment'}
           </button>
           <button
+            type="button"
             onClick={() => handleClearTable(table)}
             className="bg-rose-600 hover:bg-rose-500 active:scale-95 text-white text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition shadow"
             title="কাস্টমার সরান ও টেবিল খালি করুন"
@@ -281,7 +342,6 @@ const AdminTables = () => {
 
   return (
     <div className="space-y-6">
-
       {/* 1. HEADER */}
       <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-6 shadow-xl flex flex-wrap justify-between items-center gap-4">
         <div>
@@ -294,6 +354,7 @@ const AdminTables = () => {
         </div>
 
         <button
+          type="button"
           onClick={() => setIsModalOpen(true)}
           className="bg-orange-600 hover:bg-orange-500 active:scale-95 text-white font-bold px-4 py-2.5 rounded-xl text-sm flex items-center gap-2 shadow-lg shadow-orange-600/20 transition"
         >
@@ -359,6 +420,7 @@ const AdminTables = () => {
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => handleDeleteTable(table.id)}
                     className="text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-700/50 transition opacity-0 group-hover:opacity-100"
                     title="টেবিল মুছুন"
@@ -399,6 +461,7 @@ const AdminTables = () => {
               {/* QR actions */}
               <div className="pt-3 border-t border-slate-700/80 flex items-center gap-2 mt-2">
                 <button
+                  type="button"
                   onClick={() => copyQRLink(table.tableNumber)}
                   className="flex-1 bg-slate-900 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition"
                 >
@@ -406,7 +469,7 @@ const AdminTables = () => {
                 </button>
 
                 <a
-                  href={`/table/${table.tableNumber}`}
+                  href={`/table/${table.tableNumber}${restaurantId ? `?restaurantId=${restaurantId}` : ''}`}
                   target="_blank"
                   rel="noreferrer"
                   className="bg-slate-900 hover:bg-slate-700 text-slate-400 hover:text-white border border-slate-700 p-2 rounded-xl transition"
@@ -428,7 +491,11 @@ const AdminTables = () => {
               <h3 className="text-lg font-bold text-white flex items-center gap-2">
                 <TableIcon className="text-orange-500" size={20} /> নতুন টেবিল যুক্ত করুন
               </h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white font-bold text-lg">
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="text-slate-400 hover:text-white font-bold text-lg"
+              >
                 ✕
               </button>
             </div>
@@ -473,9 +540,10 @@ const AdminTables = () => {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 bg-orange-600 hover:bg-orange-500 text-white py-3 rounded-xl font-bold text-sm shadow-lg shadow-orange-600/20 transition"
+                  disabled={isCreating}
+                  className="flex-1 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white py-3 rounded-xl font-bold text-sm shadow-lg shadow-orange-600/20 transition"
                 >
-                  সংরক্ষণ করুন
+                  {isCreating ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
                 </button>
               </div>
             </form>
@@ -498,6 +566,7 @@ const AdminTables = () => {
                 <Wallet className="text-emerald-500" size={18} /> Payment — Table #{payTable.tableNumber}
               </h3>
               <button
+                type="button"
                 onClick={() => setPayTable(null)}
                 disabled={isPaying}
                 className="text-slate-400 hover:text-white font-bold text-lg"
@@ -510,8 +579,12 @@ const AdminTables = () => {
               <p className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
                 {payTable.currentCustomerName || 'Guest Customer'}
               </p>
-              <p className="text-3xl font-black text-emerald-400 mt-1">৳{billMap[payTable.id]?.dueAmount ?? 0}</p>
-              <p className="text-[11px] text-slate-500 mt-1">{billMap[payTable.id]?.orderCount ?? 0} ti order</p>
+              <p className="text-3xl font-black text-emerald-400 mt-1">
+                ৳{billMap[payTable.id]?.dueAmount ?? 0}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {billMap[payTable.id]?.orderCount ?? 0} ti order
+              </p>
             </div>
 
             <div>
@@ -519,6 +592,7 @@ const AdminTables = () => {
               <div className="grid grid-cols-3 gap-2">
                 {PAYMENT_METHODS.map(({ value, label, icon: Icon }) => (
                   <button
+                    type="button"
                     key={value}
                     onClick={() => setPayMethod(value)}
                     className={`flex flex-col items-center gap-1.5 py-3 rounded-xl border text-[11px] font-bold transition ${
@@ -536,6 +610,7 @@ const AdminTables = () => {
 
             <div className="flex gap-3">
               <button
+                type="button"
                 onClick={() => setPayTable(null)}
                 disabled={isPaying}
                 className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 py-3 rounded-xl font-bold text-sm transition"
@@ -543,6 +618,7 @@ const AdminTables = () => {
                 বাতিল
               </button>
               <button
+                type="button"
                 onClick={handleConfirmPayment}
                 disabled={isPaying}
                 className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-800/80 text-white py-3 rounded-xl font-bold text-sm shadow-lg shadow-emerald-600/20 transition"

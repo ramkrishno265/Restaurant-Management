@@ -8,13 +8,15 @@ const {
   deleteMenuItem,
 } = require('../controllers/menuController');
 
-// All Menu Items (Get & Create)
-router.get('/', getMenu);
-router.post('/items', createMenuItem);
+const { verifyAdmin } = require('../middleware/authMiddleware');
 
-// Specific Item Actions (Update, Toggle Stock, Delete)
-router.put('/items/:id', updateMenuItem);
-router.patch('/items/:id/toggle', toggleAvailability);
-router.delete('/items/:id', deleteMenuItem);
+// ✅ কাস্টমার ও সবার জন্য মেনু দেখার রাউট (Public)
+router.get('/', getMenu);
+
+// 🔒 এরপরের সব রাউটে শুধু Admin অ্যাক্সেস পাবে
+router.post('/items', verifyAdmin, createMenuItem);
+router.put('/items/:id', verifyAdmin, updateMenuItem);
+router.patch('/items/:id/toggle', verifyAdmin, toggleAvailability);
+router.delete('/items/:id', verifyAdmin, deleteMenuItem);
 
 module.exports = router;

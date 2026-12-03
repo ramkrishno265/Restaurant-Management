@@ -1,6 +1,6 @@
 const prisma = require('../config/db');
 
-// ✅ Socket e "menu_updated" pathanor helper (io na thakleo crash korbe na)
+// ✅ Socket e "menu_updated" pathanor helper (restaurantId সহ)
 const emitMenuUpdate = (req, payload) => {
   try {
     const io = req.app.get('io');
@@ -10,19 +10,35 @@ const emitMenuUpdate = (req, payload) => {
   }
 };
 
+// Helper: Request থেকে restaurantId বের করা (Admin টোকেন অথবা Query/Body থেকে)
+const getRestaurantId = (req) => {
+  const id = req.user?.restaurantId || req.query?.restaurantId || req.body?.restaurantId;
+  return id ? Number(id) : null;
+};
+
 // 1. Get Menu Items (Customer & Admin both)
 exports.getMenu = async (req, res) => {
   try {
+    const restaurantId = getRestaurantId(req);
+    
+
+    if (!restaurantId) {
+      return res.status(400).json({ success: false, message: 'restaurantId is required' });
+    }
+
     const categories = await prisma.category.findMany({
+      where: { restaurantId },
       include: {
         menuItems: {
+          where: { restaurantId },
           orderBy: { id: 'desc' },
           include: {
-            category: true // 👈 এই লাইনটি যুক্ত করলে প্রতিটি আইটেমের ভেতর ক্যাটাগরির নাম থাকবে
-          }
+            category: true,
+          },
         },
       },
     });
+
     res.json(categories);
   } catch (error) {
     console.error('Fetch Menu Error:', error);
@@ -34,6 +50,11 @@ exports.getMenu = async (req, res) => {
 exports.createMenuItem = async (req, res) => {
   try {
     const { name, description, price, categoryName, imageUrl, isAvailable } = req.body;
+    const restaurantId = getRestaurantId(req);
+
+    if (!restaurantId) {
+      return res.status(400).json({ success: false, message: 'restaurantId is required' });
+    }
 
     if (!name || price === undefined || price === '') {
       return res.status(400).json({ success: false, message: 'Name and Price are required' });
@@ -41,14 +62,22 @@ exports.createMenuItem = async (req, res) => {
 
     const catName = categoryName?.trim() || 'Main';
 
-    // Check or create category
-    let category = await prisma.category.findFirst({
-      where: { name: catName },
+    // নির্দিষ্ট রেস্তোরাঁর ভেতরে ক্যাটাগরি চেক বা তৈরি করা
+    let category = await prisma.category.findUnique({
+      where: {
+        restaurantId_name: {
+          restaurantId,
+          name: catName,
+        },
+      },
     });
 
     if (!category) {
       category = await prisma.category.create({
-        data: { name: catName },
+        data: {
+          name: catName,
+          restaurantId,
+        },
       });
     }
 
@@ -61,6 +90,7 @@ exports.createMenuItem = async (req, res) => {
         imageUrl: imageUrl || '',
         isAvailable: isAvailable ?? true,
         categoryId: category.id,
+        restaurantId,
       },
       include: { category: true },
     });
@@ -69,6 +99,7 @@ exports.createMenuItem = async (req, res) => {
     emitMenuUpdate(req, {
       action: 'created',
       id: newItem.id,
+      restaurantId,
       isAvailable: newItem.isAvailable,
     });
 
@@ -84,15 +115,39 @@ exports.updateMenuItem = async (req, res) => {
   try {
     const { id } = req.params;
     const { name, description, price, categoryName, imageUrl, isAvailable } = req.body;
+    const restaurantId = getRestaurantId(req);
+
+    const existingItem = await prisma.menuItem.findFirst({
+      where: {
+        id: Number(id),
+        ...(restaurantId ? { restaurantId } : {}),
+      },
+    });
+
+    if (!existingItem) {
+      return res.status(404).json({ success: false, message: 'Menu item not found' });
+    }
+
+    const targetRestaurantId = restaurantId || existingItem.restaurantId;
 
     let categoryId = undefined;
     if (categoryName) {
-      let category = await prisma.category.findFirst({
-        where: { name: categoryName },
+      const catName = categoryName.trim();
+      let category = await prisma.category.findUnique({
+        where: {
+          restaurantId_name: {
+            restaurantId: targetRestaurantId,
+            name: catName,
+          },
+        },
       });
+
       if (!category) {
         category = await prisma.category.create({
-          data: { name: categoryName },
+          data: {
+            name: catName,
+            restaurantId: targetRestaurantId,
+          },
         });
       }
       categoryId = category.id;
@@ -115,6 +170,7 @@ exports.updateMenuItem = async (req, res) => {
     emitMenuUpdate(req, {
       action: 'updated',
       id: updatedItem.id,
+      restaurantId: targetRestaurantId,
       isAvailable: updatedItem.isAvailable,
     });
 
@@ -130,6 +186,18 @@ exports.toggleAvailability = async (req, res) => {
   try {
     const { id } = req.params;
     const { isAvailable } = req.body;
+    const restaurantId = getRestaurantId(req);
+
+    const existingItem = await prisma.menuItem.findFirst({
+      where: {
+        id: Number(id),
+        ...(restaurantId ? { restaurantId } : {}),
+      },
+    });
+
+    if (!existingItem) {
+      return res.status(404).json({ success: false, message: 'Menu item not found' });
+    }
 
     const updatedItem = await prisma.menuItem.update({
       where: { id: Number(id) },
@@ -140,6 +208,7 @@ exports.toggleAvailability = async (req, res) => {
     emitMenuUpdate(req, {
       action: 'toggled',
       id: updatedItem.id,
+      restaurantId: updatedItem.restaurantId,
       isAvailable: updatedItem.isAvailable,
     });
 
@@ -154,14 +223,28 @@ exports.toggleAvailability = async (req, res) => {
 exports.deleteMenuItem = async (req, res) => {
   try {
     const { id } = req.params;
+    const restaurantId = getRestaurantId(req);
+
+    const existingItem = await prisma.menuItem.findFirst({
+      where: {
+        id: Number(id),
+        ...(restaurantId ? { restaurantId } : {}),
+      },
+    });
+
+    if (!existingItem) {
+      return res.status(404).json({ success: false, message: 'Menu item not found' });
+    }
+
     await prisma.menuItem.delete({
       where: { id: Number(id) },
     });
 
-    // ⚡ Live update (delete hole item unavailable er moto kaj korbe)
+    // ⚡ Live update
     emitMenuUpdate(req, {
       action: 'deleted',
       id: Number(id),
+      restaurantId: existingItem.restaurantId,
       isAvailable: false,
     });
 

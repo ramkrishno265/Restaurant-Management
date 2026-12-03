@@ -1,40 +1,78 @@
-const e = require('cors');
 const prisma = require('../config/db');
 const { getIO } = require('../config/socket');
+
+const getRestaurantId = (req) => {
+  const id =
+    req.user?.restaurantId ||
+    req.body?.restaurantId ||
+    req.query?.restaurantId;
+  return id ? Number(id) : null;
+};
 
 // ১. Place / Create Order (Multiple Sub-Orders Support)
 exports.createOrder = async (req, res) => {
   try {
-    const { tableId, customerName, customerPhone, items, specialRequest, totalAmount } = req.body;
+    const {
+      tableId,
+      customerName,
+      customerPhone,
+      items,
+      specialRequest,
+      totalAmount,
+    } = req.body;
 
     if (!tableId || !items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Invalid or empty order request' });
     }
 
+    const reqRestaurantId = getRestaurantId(req);
     const parsedId = parseInt(tableId, 10);
     let targetTable = null;
 
     if (!isNaN(parsedId)) {
+      targetTable = await prisma.table.findFirst({
+        where: {
+          id: parsedId,
+          ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+        },
+      });
+    }
+
+    if (!targetTable && reqRestaurantId) {
       targetTable = await prisma.table.findUnique({
-        where: { id: parsedId },
+        where: {
+          restaurantId_tableNumber: {
+            restaurantId: reqRestaurantId,
+            tableNumber: String(tableId).trim(),
+          },
+        },
       });
     }
 
     if (!targetTable) {
       targetTable = await prisma.table.findFirst({
-        where: { tableNumber: String(tableId) },
+        where: {
+          tableNumber: String(tableId).trim(),
+          ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+        },
       });
     }
 
     if (!targetTable) {
-      targetTable = await prisma.table.create({
-        data: {
-          tableNumber: String(tableId),
-          isOccupied: true,
-        },
+      return res.status(404).json({
+        error: 'Table not found for this restaurant',
       });
-    } else if (!targetTable.isOccupied) {
-      await prisma.table.update({
+    }
+
+    const restaurantId = targetTable.restaurantId || reqRestaurantId;
+    if (!restaurantId) {
+      return res.status(400).json({
+        error: 'restaurantId is required to create an order',
+      });
+    }
+
+    if (!targetTable.isOccupied) {
+      targetTable = await prisma.table.update({
         where: { id: targetTable.id },
         data: { isOccupied: true },
       });
@@ -44,22 +82,29 @@ exports.createOrder = async (req, res) => {
     const existingPendingOrder = await prisma.order.findFirst({
       where: {
         tableId: targetTable.id,
+        restaurantId,
         status: 'PENDING',
+        isClosed: false,
       },
     });
 
     if (existingPendingOrder) {
       return exports.updateOrderItems(
-        { params: { id: existingPendingOrder.id }, body: { items, totalAmount } },
+        {
+          params: { id: existingPendingOrder.id },
+          body: { items, totalAmount, restaurantId },
+        },
         res
       );
     }
 
     const newOrder = await prisma.order.create({
       data: {
+        restaurantId,
         tableId: targetTable.id,
-        customerName: customerName || 'Guest',
-        customerPhone: customerPhone || 'N/A',
+        sessionToken: targetTable.sessionToken || null,
+        customerName: customerName || targetTable.currentCustomerName || 'Guest',
+        customerPhone: customerPhone || targetTable.currentCustomerPhone || 'N/A',
         specialRequest: specialRequest || null,
         totalAmount: Number(totalAmount),
         orderItems: {
@@ -88,7 +133,10 @@ exports.createOrder = async (req, res) => {
     return res.status(201).json(newOrder);
   } catch (error) {
     console.error('Error placing order:', error);
-    return res.status(500).json({ error: 'Failed to place order', details: error.message });
+    return res.status(500).json({
+      error: 'Failed to place order',
+      details: error.message,
+    });
   }
 };
 
@@ -156,14 +204,25 @@ exports.updateOrderItems = async (req, res) => {
 exports.getActiveCustomerOrder = async (req, res) => {
   try {
     const { tableId } = req.params;
+    const reqRestaurantId = getRestaurantId(req);
     const parsedId = parseInt(tableId, 10);
 
     let targetTable = null;
     if (!isNaN(parsedId)) {
-      targetTable = await prisma.table.findUnique({ where: { id: parsedId } });
+      targetTable = await prisma.table.findFirst({
+        where: {
+          id: parsedId,
+          ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+        },
+      });
     }
     if (!targetTable) {
-      targetTable = await prisma.table.findFirst({ where: { tableNumber: String(tableId) } });
+      targetTable = await prisma.table.findFirst({
+        where: {
+          tableNumber: String(tableId).trim(),
+          ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+        },
+      });
     }
 
     if (!targetTable) {
@@ -173,6 +232,7 @@ exports.getActiveCustomerOrder = async (req, res) => {
     const activeOrders = await prisma.order.findMany({
       where: {
         tableId: targetTable.id,
+        isClosed: false,
         status: { notIn: ['SERVED', 'CANCELLED'] },
       },
       include: {
@@ -208,8 +268,17 @@ exports.getActiveCustomerOrder = async (req, res) => {
 // ৪. Get All Active Orders
 exports.getActiveOrders = async (req, res) => {
   try {
+    const restaurantId = getRestaurantId(req);
+    if (!restaurantId) {
+      return res.status(400).json({ success: false, message: 'restaurantId is required' });
+    }
+
     const orders = await prisma.order.findMany({
-      where: { status: { notIn: ['SERVED', 'CANCELLED'] } },
+      where: {
+        restaurantId,
+        isClosed: false,
+        status: { notIn: ['SERVED', 'CANCELLED'] },
+      },
       include: {
         table: true,
         orderItems: { include: { menuItem: true } },
@@ -224,13 +293,16 @@ exports.getActiveOrders = async (req, res) => {
 };
 
 exports.getOrders = exports.getActiveOrders;
+
 exports.getAllOrders = async (req, res) => {
   try {
+    const restaurantId = getRestaurantId(req);
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
 
     const todayOrders = await prisma.order.findMany({
       where: {
+        ...(restaurantId ? { restaurantId } : {}),
         createdAt: {
           gte: startOfDay,
         },
@@ -240,7 +312,7 @@ exports.getAllOrders = async (req, res) => {
         table: true,
       },
       orderBy: {
-        createdAt: "desc",
+        createdAt: 'desc',
       },
     });
 
@@ -255,12 +327,11 @@ exports.getAllOrders = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({
-      message: "আজকের পেইড অর্ডার লোড করতে সমস্যা হয়েছে",
+      message: 'আজকের পেইড অর্ডার লোড করতে সমস্যা হয়েছে',
       error: error.message,
     });
   }
 };
-
 
 // ৫. Update Order Status
 exports.updateOrderStatus = async (req, res) => {
@@ -269,7 +340,7 @@ exports.updateOrderStatus = async (req, res) => {
     const targetId = id || orderId;
     const { status, estimatedMinutes } = req.body;
 
-    let updateData = { status };
+    const updateData = { status };
 
     if (status === 'COOKING') {
       updateData.cookingStartedAt = new Date();
@@ -293,7 +364,7 @@ exports.updateOrderStatus = async (req, res) => {
 
       const payload = {
         tableId: updatedOrder.tableId,
-        tableNumber: tableNumber,
+        tableNumber,
         orderId: updatedOrder.id,
         status: updatedOrder.status,
         estimatedMinutes: updatedOrder.estimatedMinutes,
@@ -331,7 +402,7 @@ exports.cancelOrder = async (req, res) => {
 
       const payload = {
         tableId: updatedOrder.tableId,
-        tableNumber: tableNumber,
+        tableNumber,
         orderId: updatedOrder.id,
         status: 'CANCELLED',
       };
@@ -365,7 +436,9 @@ exports.removeItemFromOrder = async (req, res) => {
 
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
     if (order.status !== 'PENDING') {
-      return res.status(400).json({ success: false, message: 'Ranna shuru hoye geche, item bad dewa jabe na.' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'Ranna shuru hoye geche, item bad dewa jabe na.' });
     }
 
     const targetItem = order.orderItems.find(
@@ -388,7 +461,7 @@ exports.removeItemFromOrder = async (req, res) => {
           orderId: Number(orderId),
           id: Number(orderId),
           tableId: order.tableId,
-          tableNumber: tableNumber,
+          tableNumber,
           status: 'CANCELLED',
         };
 
@@ -399,7 +472,9 @@ exports.removeItemFromOrder = async (req, res) => {
           .emit('order_status_updated', payload);
       }
 
-      return res.status(200).json({ success: true, orderCancelled: true, message: 'Order cancelled as last item was removed' });
+      return res
+        .status(200)
+        .json({ success: true, orderCancelled: true, message: 'Order cancelled as last item was removed' });
     }
 
     // আইটেম মুছে ফেলা
@@ -408,7 +483,10 @@ exports.removeItemFromOrder = async (req, res) => {
     });
 
     const remainingItems = order.orderItems.filter((i) => i.id !== targetItem.id);
-    const newTotal = remainingItems.reduce((acc, item) => acc + Number(item.unitPrice) * item.quantity, 0);
+    const newTotal = remainingItems.reduce(
+      (acc, item) => acc + Number(item.unitPrice) * item.quantity,
+      0
+    );
 
     const updatedOrder = await prisma.order.update({
       where: { id: Number(orderId) },
@@ -434,4 +512,3 @@ exports.removeItemFromOrder = async (req, res) => {
     return res.status(500).json({ success: false, message: 'Failed to remove item' });
   }
 };
-

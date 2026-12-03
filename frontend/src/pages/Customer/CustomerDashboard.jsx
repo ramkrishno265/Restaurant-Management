@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'; // 🆕 useMemo, useRef
-import { useParams } from 'react-router-dom';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useSocket } from '../../context/SocketContext';
 import API from '../../services/api';
 import CustomerLoginModal from '../Customer/customerLogin';
@@ -8,7 +8,6 @@ import OrderTrackerBanner from './CutomerComponent/OrderTrackerBanner';
 import CustomerBillModal from './CutomerComponent/CutomerBill';
 import FloatingServiceWidget from './CutomerComponent/FloatingServiceWidget';
 import AIAssistantBanner from './ai-order/AIAssistantBanner';
-
 
 import {
     ShoppingBag,
@@ -29,13 +28,61 @@ const normalizeOrders = (resData) => {
     return [];
 };
 
+// ✅ localStorage থেকে সেভ করা সেশন পড়া (নতুন key আগে, না পেলে পুরোনো key)
+const getSavedSession = (storageSuffix, tableId) => {
+    try {
+        const token =
+            localStorage.getItem(`table_token_${storageSuffix}`) ||
+            localStorage.getItem(`table_token_${tableId}`);
+        const customerRaw =
+            localStorage.getItem(`customer_table_${storageSuffix}`) ||
+            localStorage.getItem(`customer_table_${tableId}`);
+        if (!token || !customerRaw) return null;
+        const customer = JSON.parse(customerRaw);
+        return { token, customer };
+    } catch {
+        return null;
+    }
+};
+
+const readCachedArray = (key, legacyKey) => {
+    try {
+        const raw = localStorage.getItem(key) || localStorage.getItem(legacyKey);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
 const CustomerDashboard = () => {
     const { tableId } = useParams();
     const socket = useSocket();
 
-    // State Management
-    const [showLoginModal, setShowLoginModal] = useState(false);
-    const [customerInfo, setCustomerInfo] = useState({ name: '', phone: '' });
+    // ✅ URL থেকে restaurantId (?restaurantId=1)
+    const [searchParams] = useSearchParams();
+    const rawRestaurantId = searchParams.get('restaurantId');
+    const restaurantId = rawRestaurantId ? Number(rawRestaurantId) : null;
+
+    const storageSuffix = useMemo(
+        () => (restaurantId ? `${restaurantId}_${tableId}` : `${tableId}`),
+        [restaurantId, tableId]
+    );
+
+    // ✅ সব GET কলে restaurantId পাঠানোর জন্য
+    const restaurantParams = useMemo(
+        () => (restaurantId ? { restaurantId } : undefined),
+        [restaurantId]
+    );
+
+    // ✅ প্রথম রেন্ডারেই সেভ করা সেশন দেখে মডাল ঠিক করা (রিলোডে মডাল ফ্ল্যাশ করবে না)
+    const [showLoginModal, setShowLoginModal] = useState(
+        () => !getSavedSession(storageSuffix, tableId)
+    );
+    const [customerInfo, setCustomerInfo] = useState(
+        () => getSavedSession(storageSuffix, tableId)?.customer || { name: '', phone: '' }
+    );
 
     // Menu, Filter & Cart State
     const [categories, setCategories] = useState([]);
@@ -46,49 +93,56 @@ const CustomerDashboard = () => {
 
     // Active Orders & Loading State
     const [activeOrders, setActiveOrders] = useState([]);
-    const [servedOrders, setServedOrders] = useState([]); // 🆕 আগের billOrder (object) এর বদলে array
+    const [servedOrders, setServedOrders] = useState([]);
     const [selectedOrderDetails, setSelectedOrderDetails] = useState(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [cancellingId, setCancellingId] = useState(null);
     const [removingKey, setRemovingKey] = useState(null);
 
-    // 🆕 socket handler-এ সবসময় সর্বশেষ activeOrders পড়ার জন্য
+    // socket handler-এ সবসময় সর্বশেষ activeOrders পড়ার জন্য
     const activeOrdersRef = useRef([]);
     useEffect(() => {
         activeOrdersRef.current = activeOrders;
     }, [activeOrders]);
 
-    // 🆕 served অর্ডার জমা করার helper (duplicate হবে না)
+    // served অর্ডার জমা করার helper (duplicate হবে না)
     const addServedOrder = useCallback(
         (order) => {
             setServedOrders((prev) => {
                 const next = [...prev.filter((o) => String(o.id) !== String(order.id)), order];
-                localStorage.setItem(`cached_served_${tableId}`, JSON.stringify(next));
+                localStorage.setItem(`cached_served_${storageSuffix}`, JSON.stringify(next));
                 return next;
             });
         },
-        [tableId]
+        [storageSuffix]
     );
 
     // ⚡ সেশন ক্লিয়ার/লগআউট করার মূল হেল্পার ফাংশন
     const handleForceLogout = useCallback(() => {
+        // নতুন (restaurantId ভিত্তিক) key
+        localStorage.removeItem(`customer_table_${storageSuffix}`);
+        localStorage.removeItem(`table_token_${storageSuffix}`);
+        localStorage.removeItem(`cached_orders_${storageSuffix}`);
+        localStorage.removeItem(`cached_served_${storageSuffix}`);
+
+        // পুরোনো (শুধু tableId) key
         localStorage.removeItem(`customer_table_${tableId}`);
         localStorage.removeItem(`table_token_${tableId}`);
         localStorage.removeItem(`cached_orders_${tableId}`);
-        localStorage.removeItem(`cached_served_${tableId}`); // 🆕
-        localStorage.removeItem(`cached_bill_${tableId}`); // পুরোনো key, পরিষ্কার করে দিচ্ছি
+        localStorage.removeItem(`cached_served_${tableId}`);
+        localStorage.removeItem(`cached_bill_${tableId}`);
 
         setCustomerInfo({ name: '', phone: '' });
         setCart([]);
         setIsCartOpen(false);
         setActiveOrders([]);
-        setServedOrders([]); // 🆕
+        setServedOrders([]);
         setShowLoginModal(true);
-    }, [tableId]);
+    }, [storageSuffix, tableId]);
 
     // ⚡ Menu fetch
     const fetchMenu = useCallback(() => {
-        API.get('/menu')
+        API.get('/menu', { params: restaurantParams })
             .then((res) => {
                 const rawData = res.data?.data || res.data || [];
                 if (Array.isArray(rawData)) {
@@ -111,69 +165,64 @@ const CustomerDashboard = () => {
                 }
             })
             .catch((err) => console.error('Fetch Menu Error:', err));
-    }, []);
+    }, [restaurantParams]);
 
     useEffect(() => {
         // ১. সেশন টোকেন ভ্যালিডেশন (ডাটাবেজের সাথে মেলানো)
-        const savedToken = localStorage.getItem(`table_token_${tableId}`);
-        const savedCustomer = localStorage.getItem(`customer_table_${tableId}`);
+        const session = getSavedSession(storageSuffix, tableId);
 
-        if (savedToken && savedCustomer) {
+        if (session) {
+            const { token: savedToken, customer: parsedCustomer } = session;
+            const effectiveRestaurantId = restaurantId || parsedCustomer?.restaurantId || null;
+
+            // রিলোডের সময় ক্যাশ করা সেশন ধরে রাখা, মডাল বন্ধ রাখা
+            setCustomerInfo(parsedCustomer);
+            setShowLoginModal(false);
+
             API.get(`/tables/${tableId}/verify`, {
+                params: effectiveRestaurantId ? { restaurantId: effectiveRestaurantId } : undefined,
                 headers: { 'x-table-token': savedToken }
             })
                 .then((res) => {
-                    if (res.data?.isValid) {
-                        try {
-                            setCustomerInfo(JSON.parse(savedCustomer));
-                            setShowLoginModal(false);
-                        } catch (e) {
-                            handleForceLogout();
-                        }
-                    } else {
+                    if (res.data?.isValid === false) {
                         handleForceLogout();
+                    } else if (res.data?.isValid) {
+                        setCustomerInfo(parsedCustomer);
+                        setShowLoginModal(false);
                     }
                 })
-                .catch(() => {
-                    // টোকেন ভুল বা এডমিন ক্লিয়ার করে দিলে অটো লগআউট
-                    handleForceLogout();
+                .catch((err) => {
+                    const status = err.response?.status;
+                    // শুধু সার্ভার সেশন invalid/expired (401/403) বললেই লগআউট
+                    if (status === 401 || status === 403) {
+                        handleForceLogout();
+                    } else {
+                        // নেটওয়ার্ক স্লো/টাইমআউট/সার্ভার ঘুম থেকে উঠছে — সেশন ধরে রাখো
+                        console.warn('Session verify temporary issue:', err.message);
+                    }
                 });
         } else {
-            handleForceLogout();
+            setShowLoginModal(true);
         }
 
         // ২. Local Cache Load
-        const cachedOrders = localStorage.getItem(`cached_orders_${tableId}`);
-        if (cachedOrders) {
-            try {
-                const parsed = JSON.parse(cachedOrders);
-                setActiveOrders(Array.isArray(parsed) ? parsed : []);
-            } catch (e) {
-                console.error('Cache parsing error', e);
-            }
-        }
-
-        // 🆕 served orders cache load (আগের cachedBill অংশের বদলে)
-        const cachedServed = localStorage.getItem(`cached_served_${tableId}`);
-        if (cachedServed) {
-            try {
-                const parsed = JSON.parse(cachedServed);
-                setServedOrders(Array.isArray(parsed) ? parsed : []);
-            } catch (e) {
-                console.error('Served cache parsing error', e);
-            }
-        }
+        setActiveOrders(
+            readCachedArray(`cached_orders_${storageSuffix}`, `cached_orders_${tableId}`)
+        );
+        setServedOrders(
+            readCachedArray(`cached_served_${storageSuffix}`, `cached_served_${tableId}`)
+        );
 
         // ৩. Fetch Menu Items
         fetchMenu();
 
         // ৪. Initial Active Orders Fetch
         if (tableId) {
-            API.get(`/orders/active/${tableId}`)
+            API.get(`/orders/active/${tableId}`, { params: restaurantParams })
                 .then((res) => {
                     const ordersList = normalizeOrders(res.data);
                     setActiveOrders(ordersList);
-                    localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(ordersList));
+                    localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(ordersList));
                 })
                 .catch((err) => console.error('Fetch Active Orders Error:', err));
         }
@@ -182,15 +231,12 @@ const CustomerDashboard = () => {
         if (socket && tableId) {
             socket.emit('join_table', `table_${String(tableId)}`);
 
-            // 🆕 ঠিক করা handleStatusUpdate
             const handleStatusUpdate = (data) => {
                 const incomingTable = String(data.tableNumber || data.tableId || data.table?.tableNumber || data.table?.id);
                 if (incomingTable !== String(tableId)) return;
 
                 const targetId = data.orderId || data.id;
 
-                // SERVED হলে অর্ডারটা ref থেকে নিয়ে servedOrders-এ জমা করি
-                // (setActiveOrders-এর ভেতরে অন্য state সেট করা হয় না)
                 if (data.status === 'SERVED') {
                     const served = activeOrdersRef.current.find((o) => String(o.id) === String(targetId));
                     if (served) addServedOrder({ ...served, status: 'SERVED' });
@@ -215,7 +261,7 @@ const CustomerDashboard = () => {
                         );
                     }
 
-                    localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(updatedList));
+                    localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updatedList));
                     return updatedList;
                 });
             };
@@ -228,7 +274,7 @@ const CustomerDashboard = () => {
                         const updated = exists
                             ? prev.map((o) => (String(o.id) === String(newOrder.id) ? newOrder : o))
                             : [newOrder, ...prev];
-                        localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(updated));
+                        localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updated));
                         return updated;
                     });
                 }
@@ -265,7 +311,16 @@ const CustomerDashboard = () => {
                 socket.off('menu_updated', handleMenuUpdated);
             };
         }
-    }, [socket, tableId, fetchMenu, handleForceLogout, addServedOrder]); // 🆕 addServedOrder
+    }, [
+        socket,
+        tableId,
+        restaurantId,
+        storageSuffix,
+        restaurantParams,
+        fetchMenu,
+        handleForceLogout,
+        addServedOrder,
+    ]);
 
     // Login Success Callback
     const handleLoginSuccess = (info) => {
@@ -276,7 +331,11 @@ const CustomerDashboard = () => {
     // Service Request Handler
     const handleServiceRequest = async (type) => {
         try {
-            await API.post('/service-requests', { tableId, type });
+            await API.post('/service-requests', {
+                tableId,
+                type,
+                ...(restaurantId ? { restaurantId } : {}),
+            });
             const messages = {
                 CALL_WAITER: 'Waiter-ke barta pathano hoyeche!',
                 WATER: 'Pani-r botoler request pathano hoyeche!',
@@ -336,9 +395,6 @@ const CustomerDashboard = () => {
             ];
         });
     };
-
-
-
 
     const getItemQuantity = (itemId) => {
         const item = cart.find((i) => i.id === itemId);
@@ -402,6 +458,7 @@ const CustomerDashboard = () => {
             customerPhone: customerInfo.phone,
             items: updatedItemsList,
             totalAmount,
+            ...(restaurantId ? { restaurantId } : {}),
         };
 
         try {
@@ -411,11 +468,11 @@ const CustomerDashboard = () => {
                 await API.post('/orders', orderData);
             }
 
-            const updatedRes = await API.get(`/orders/active/${tableId}`);
+            const updatedRes = await API.get(`/orders/active/${tableId}`, { params: restaurantParams });
             const updatedData = normalizeOrders(updatedRes.data);
 
             setActiveOrders(updatedData);
-            localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(updatedData));
+            localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updatedData));
 
             setCart([]);
             setIsCartOpen(false);
@@ -444,7 +501,7 @@ const CustomerDashboard = () => {
 
             setActiveOrders((prev) => {
                 const updated = prev.filter((o) => String(o.id) !== String(order.id));
-                localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(updated));
+                localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updated));
                 return updated;
             });
             setSelectedOrderDetails(null);
@@ -467,18 +524,16 @@ const CustomerDashboard = () => {
 
             if (res.data.success) {
                 if (res.data.orderCancelled) {
-                    // শেষ আইটেম মুছে ফেললে পুরো অর্ডার স্টেট থেকে সরিয়ে ফেলা
                     setActiveOrders((prev) => {
                         const updated = prev.filter((o) => String(o.id) !== String(order.id));
-                        localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(updated));
+                        localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updated));
                         return updated;
                     });
                 } else {
-                    // বাকি আইটেম নিয়ে অর্ডার রিফ্রেশ
-                    const updatedRes = await API.get(`/orders/active/${tableId}`);
+                    const updatedRes = await API.get(`/orders/active/${tableId}`, { params: restaurantParams });
                     const updatedData = normalizeOrders(updatedRes.data);
                     setActiveOrders(updatedData);
-                    localStorage.setItem(`cached_orders_${tableId}`, JSON.stringify(updatedData));
+                    localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updatedData));
                 }
             }
         } catch (err) {
@@ -497,7 +552,7 @@ const CustomerDashboard = () => {
         }
     }, [categories, selectedCategory]);
 
-    // 🆕 served + active দুটোই merge (একই id হলে active-এর নতুন data জেতে)
+    // served + active দুটোই merge (একই id হলে active-এর নতুন data জেতে)
     const billOrders = useMemo(() => {
         const map = new Map();
         servedOrders.forEach((o) => map.set(String(o.id), o));
@@ -511,6 +566,7 @@ const CustomerDashboard = () => {
             {/* 1. CUSTOMER LOGIN POPUP MODAL */}
             <CustomerLoginModal
                 tableId={tableId}
+                restaurantId={restaurantId}
                 isOpen={showLoginModal}
                 onSuccess={handleLoginSuccess}
             />
@@ -564,8 +620,6 @@ const CustomerDashboard = () => {
                 <AIAssistantBanner onAddToCart={addToCartFromAI} />
 
                 {/* 6. SEARCH & CATEGORY FILTER */}
-
-
                 <div className="space-y-3">
                     <div className="relative">
                         <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />

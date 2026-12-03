@@ -13,8 +13,21 @@ const AdminDashboard = () => {
   const [menuItems, setMenuItems] = useState([]);
   const [serviceRequests, setServiceRequests] = useState([]);
 
+  const getRestaurantId = () => {
+    try {
+      const savedUser = JSON.parse(localStorage.getItem('user') || 'null');
+      return savedUser?.restaurantId || savedUser?.restaurant?.id || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const restaurantId = getRestaurantId();
+
   const fetchTodaySales = () => {
-    API.get('/orders/total-sales')
+    API.get('/orders/total-sales', {
+      params: restaurantId ? { restaurantId } : undefined,
+    })
       .then((res) => {
         setTodaysSales(res.data.totalSale || 0);
       })
@@ -22,7 +35,9 @@ const AdminDashboard = () => {
   };
 
   useEffect(() => {
-    API.get('/orders')
+    API.get('/orders', {
+      params: restaurantId ? { restaurantId } : undefined,
+    })
       .then((res) => {
         const orderList = Array.isArray(res.data) ? res.data : res.data.orders || [];
         setOrders(orderList);
@@ -31,14 +46,21 @@ const AdminDashboard = () => {
 
     fetchTodaySales();
 
-    API.get('/menu')
+    if (!restaurantId) {
+      console.warn('restaurantId not found in localStorage');
+      return;
+    }
+
+    API.get('/menu', {
+      params: { restaurantId },
+    })
       .then((res) => {
         const categories = Array.isArray(res.data) ? res.data : res.data.data || [];
         const allItems = categories.flatMap((cat) => cat.menuItems || []);
         setMenuItems(allItems);
       })
       .catch(console.error);
-  }, []);
+  }, [restaurantId]);
 
   useEffect(() => {
     if (!socket) return;
@@ -46,6 +68,9 @@ const AdminDashboard = () => {
     socket.emit('join_dashboard', 'admin');
 
     const handleNewOrder = (newOrder) => {
+      if (restaurantId && newOrder.restaurantId && Number(newOrder.restaurantId) !== Number(restaurantId)) {
+        return;
+      }
       setOrders((prev) => [newOrder, ...prev]);
       if (newOrder.isPaid) {
         fetchTodaySales();
@@ -53,6 +78,9 @@ const AdminDashboard = () => {
     };
 
     const handleOrderUpdated = (updatedOrder) => {
+      if (restaurantId && updatedOrder.restaurantId && Number(updatedOrder.restaurantId) !== Number(restaurantId)) {
+        return;
+      }
       setOrders((prev) =>
         prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
       );
@@ -62,6 +90,9 @@ const AdminDashboard = () => {
     };
 
     const handleServiceRequest = (req) => {
+      if (restaurantId && req.restaurantId && Number(req.restaurantId) !== Number(restaurantId)) {
+        return;
+      }
       setServiceRequests((prev) => [req, ...prev]);
     };
 
@@ -74,7 +105,7 @@ const AdminDashboard = () => {
       socket.off('order_status_updated', handleOrderUpdated);
       socket.off('new_service_request', handleServiceRequest);
     };
-  }, [socket]);
+  }, [socket, restaurantId]);
 
   const pendingOrders = orders.filter((o) => o.status === 'PENDING').length;
 
@@ -147,7 +178,7 @@ const AdminDashboard = () => {
           </div>
 
           {/* DYNAMIC PAGE RENDER BASED ON ROUTE */}
-          <Outlet context={{ orders, setOrders, menuItems, setMenuItems, serviceRequests, setServiceRequests }} />
+          <Outlet context={{ orders, setOrders, menuItems, setMenuItems, serviceRequests, setServiceRequests, restaurantId }} />
         </main>
       </div>
 

@@ -7,48 +7,150 @@ generator client {
   provider = "prisma-client-js"
 }
 
-// ১. রেস্তোরাঁর টেবিল
+// ১. ইউজার রোল (SaaS Owner থেকে শুরু করে রেস্তোরাঁর স্টাফ পর্যন্ত)
+enum Role {
+  SUPER_ADMIN // সিস্টেমের মূল মালিক — সব রেস্তোরাঁ, প্ল্যান ও সাবস্ক্রিপশন ম্যানেজ করবেন
+  ADMIN       // রেস্তোরাঁর মালিক বা ম্যানেজার — নিজ রেস্তোরাঁর সব কিছু ম্যানেজ করবেন
+  CASHIER     // ক্যাশিয়ার / POS — অর্ডার ও পেমেন্ট
+  KITCHEN     // কিচেন স্টাফ — রান্নাঘরের অর্ডার স্ট্যাটাস
+  WAITER      // ওয়েটার — টেবিল ও সার্ভিস রিকোয়েস্ট
+}
+
+// ২. সাবস্ক্রিপশন প্ল্যান ও স্ট্যাটাস
+enum SubscriptionPlan {
+  TRIAL
+  BASIC
+  PRO
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  EXPIRED
+  SUSPENDED
+}
+
+// ৩. রেস্তোরাঁ / টেন্যান্ট (প্রতিটি সাবস্ক্রাইব করা রেস্তোরাঁ বা ব্রাঞ্চ)
+model Restaurant {
+  id                 Int                @id @default(autoincrement())
+  name               String
+  branchCode         String             @unique
+  address            String?
+  phone              String?
+
+  // সাবস্ক্রিপশন কন্ট্রোল ফিল্ডসমূহ
+  plan               SubscriptionPlan   @default(TRIAL)
+  subscriptionStatus SubscriptionStatus @default(ACTIVE)
+  trialEndsAt        DateTime?
+  subscriptionEndsAt DateTime?
+  isActive           Boolean            @default(true)
+
+  // রিলেশনসমূহ
+  users              User[]
+  tables             Table[]
+  categories         Category[]
+  menuItems          MenuItem[]
+  orders             Order[]
+  serviceRequests    ServiceRequest[]
+
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+}
+
+// ৪. ইউজার / স্টাফ টেবিল
+model User {
+  id           Int         @id @default(autoincrement())
+  fullName     String
+  email        String      @unique
+  phone        String?     @unique
+  password     String      // bcrypt দিয়ে হ্যাশ করা পাসওয়ার্ড
+  role         Role        @default(CASHIER)
+  staffId      String?     @unique
+  isActive     Boolean     @default(true)
+
+  // SUPER_ADMIN-এর ক্ষেত্রে null; রেস্তোরাঁ স্টাফদের ক্ষেত্রে লিংকড থাকবে
+  restaurantId Int?
+  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  orders       Order[]
+  lastLoginAt  DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([restaurantId])
+}
+
+// ৫. রেস্তোরাঁর টেবিল
 model Table {
   id                   Int              @id @default(autoincrement())
-  tableNumber          String           @unique
+  tableNumber          String
   capacity             Int              @default(4)
   isOccupied           Boolean          @default(false)
   currentCustomerName  String?
   currentCustomerPhone String?
-  sessionToken         String?          // 👈 সিকিউরিটি ও লোকাল ডাটা ক্লিয়ারের জন্য যুক্ত করা হলো
+  sessionToken         String?          // বর্তমান কাস্টমারের সেশন আইডি
   qrCodeUrl            String?
+
+  restaurantId         Int
+  restaurant           Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
   orders               Order[]
   serviceRequests      ServiceRequest[]
   createdAt            DateTime         @default(now())
+
+  @@unique([restaurantId, tableNumber]) // একই রেস্তোরাঁয় টেবিল নম্বর ইউনিক হবে
+  @@index([restaurantId])
 }
 
-// ২. মেনু ক্যাটাগরি
+// ৬. মেনু ক্যাটাগরি
 model Category {
-  id        Int        @id @default(autoincrement())
-  name      String     @unique
-  menuItems MenuItem[]
-  createdAt DateTime   @default(now())
+  id           Int        @id @default(autoincrement())
+  name         String
+
+  restaurantId Int
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  menuItems    MenuItem[]
+  createdAt    DateTime   @default(now())
+
+  @@unique([restaurantId, name]) // একই রেস্তোরাঁয় ক্যাটাগরি নাম ইউনিক হবে
+  @@index([restaurantId])
 }
 
-// ৩. খাবার / আইটেম
+// ৭. খাবার / আইটেম
 model MenuItem {
-  id          Int         @id @default(autoincrement())
-  name        String
-  description String?
-  price       Float
-  imageUrl    String?
-  isAvailable Boolean     @default(true)
-  categoryId  Int
-  category    Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  orderItems  OrderItem[]
-  createdAt   DateTime    @default(now())
+  id           Int         @id @default(autoincrement())
+  name         String
+  description  String?
+  price        Decimal     @db.Decimal(10, 2) // টাকার হিসেবে Float-এর চেয়ে Decimal নিরাপদ
+  imageUrl     String?
+  isAvailable  Boolean     @default(true)
+
+  categoryId   Int
+  category     Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  restaurantId Int
+  restaurant   Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  orderItems   OrderItem[]
+  createdAt    DateTime    @default(now())
+
+  @@index([restaurantId, categoryId])
 }
 
-// ৪. অর্ডার
+// ৮. অর্ডার
 model Order {
   id               Int         @id @default(autoincrement())
+  
+  restaurantId     Int
+  restaurant       Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
   tableId          Int
   table            Table       @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  
+  sessionToken     String?     // নির্দিষ্ট কাস্টমারের বিল ট্র্যাক করার জন্য
+
   status           OrderStatus @default(PENDING)
   specialRequest   String?
   totalAmount      Decimal     @db.Decimal(10, 2)
@@ -60,14 +162,19 @@ model Order {
   customerName     String?
   customerPhone    String?
 
-  isClosed      Boolean   @default(false)
-  isPaid        Boolean   @default(false)
-  paymentMethod String?
-  paidAt        DateTime?
-  
+  isClosed         Boolean     @default(false)
+  isPaid           Boolean     @default(false)
+  paymentMethod    String?
+  paidAt           DateTime?
+
+  processedById    Int?
+  processedBy      User?       @relation(fields: [processedById], references: [id], onDelete: SetNull)
+
+  @@index([restaurantId, status])
+  @@index([tableId, sessionToken]) // সেশন অনুযায়ী দ্রুত বিল বের করার ইনডেক্স
 }
 
-// ৫. অর্ডার স্ট্যাটাস
+// ৯. অর্ডার স্ট্যাটাস
 enum OrderStatus {
   PENDING
   COOKING
@@ -76,7 +183,7 @@ enum OrderStatus {
   CANCELLED
 }
 
-// ৬. অর্ডারের ভেতরের আইটেমসমূহ
+// ১০. অর্ডারের ভেতরের আইটেমসমূহ
 model OrderItem {
   id         Int      @id @default(autoincrement())
   orderId    Int
@@ -87,17 +194,24 @@ model OrderItem {
   unitPrice  Decimal  @db.Decimal(10, 2)
 }
 
-// ৭. সার্ভিস রিকোয়েস্ট
+// ১১. সার্ভিস রিকোয়েস্ট
 model ServiceRequest {
-  id         Int           @id @default(autoincrement())
-  tableId    Int
-  table      Table         @relation(fields: [tableId], references: [id], onDelete: Cascade)
-  type       RequestType
-  message    String?       // 👈 নতুন
-  status     RequestStatus @default(PENDING)
-  createdAt  DateTime      @default(now())
-  resolvedAt DateTime?     // 👈 নতুন
+  id           Int           @id @default(autoincrement())
+  
+  restaurantId Int
+  restaurant   Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 
+  tableId      Int
+  table        Table         @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  sessionToken String?       // কোন সেশন থেকে রিকোয়েস্ট এসেছে তা ট্র্যাক করতে
+
+  type         RequestType
+  message      String?
+  status       RequestStatus @default(PENDING)
+  createdAt    DateTime      @default(now())
+  resolvedAt   DateTime?
+
+  @@index([restaurantId, status])
   @@index([tableId, status])
 }
 
