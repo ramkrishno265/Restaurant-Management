@@ -167,6 +167,32 @@ const CustomerDashboard = () => {
             .catch((err) => console.error('Fetch Menu Error:', err));
     }, [restaurantParams]);
 
+    // socket handler-এ সবসময় সর্বশেষ customerInfo (tableId/tableNumber সহ) পড়ার জন্য
+    const customerInfoRef = useRef(customerInfo);
+    useEffect(() => {
+        customerInfoRef.current = customerInfo;
+    }, [customerInfo]);
+
+    // ⚡ Active orders fetch (socket miss হলে / reconnect হলে / polling-এ এটাই সত্যের উৎস)
+    const fetchActiveOrders = useCallback(() => {
+        if (!tableId) return Promise.resolve();
+        return API.get(`/orders/active/${tableId}`, { params: restaurantParams })
+            .then((res) => {
+                const ordersList = normalizeOrders(res.data);
+
+                // আগে ছিল কিন্তু এখন নেই + PENDING ছিল না => SERVED হয়ে গেছে (bill-এর জন্য জমা রাখি)
+                const newIds = new Set(ordersList.map((o) => String(o.id)));
+                activeOrdersRef.current
+                    .filter((o) => !newIds.has(String(o.id)) && o.status !== 'PENDING')
+                    .forEach((o) => addServedOrder({ ...o, status: 'SERVED' }));
+
+                activeOrdersRef.current = ordersList;
+                setActiveOrders(ordersList);
+                localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(ordersList));
+            })
+            .catch((err) => console.error('Fetch Active Orders Error:', err));
+    }, [tableId, restaurantParams, storageSuffix, addServedOrder]);
+
     useEffect(() => {
         // ১. সেশন টোকেন ভ্যালিডেশন (ডাটাবেজের সাথে মেলানো)
         const session = getSavedSession(storageSuffix, tableId);
@@ -206,9 +232,12 @@ const CustomerDashboard = () => {
         }
 
         // ২. Local Cache Load
-        setActiveOrders(
-            readCachedArray(`cached_orders_${storageSuffix}`, `cached_orders_${tableId}`)
+        const cachedOrders = readCachedArray(
+            `cached_orders_${storageSuffix}`,
+            `cached_orders_${tableId}`
         );
+        activeOrdersRef.current = cachedOrders;
+        setActiveOrders(cachedOrders);
         setServedOrders(
             readCachedArray(`cached_served_${storageSuffix}`, `cached_served_${tableId}`)
         );
@@ -217,110 +246,170 @@ const CustomerDashboard = () => {
         fetchMenu();
 
         // ৪. Initial Active Orders Fetch
-        if (tableId) {
-            API.get(`/orders/active/${tableId}`, { params: restaurantParams })
-                .then((res) => {
-                    const ordersList = normalizeOrders(res.data);
-                    setActiveOrders(ordersList);
-                    localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(ordersList));
-                })
-                .catch((err) => console.error('Fetch Active Orders Error:', err));
-        }
+        fetchActiveOrders();
+    }, [tableId, restaurantId, storageSuffix, fetchMenu, fetchActiveOrders, handleForceLogout]);
 
-        // ৫. Socket Listener Configuration
-        if (socket && tableId) {
-            socket.emit('join_table', `table_${String(tableId)}`);
+    // ⚡ SOCKET: রুম জয়েন + লাইভ ইভেন্ট (আলাদা effect, তাই socket বদলালে verify/menu আবার চলবে না)
+    useEffect(() => {
+        if (!socket || !tableId) return;
 
-            const handleStatusUpdate = (data) => {
-                const incomingTable = String(data.tableNumber || data.tableId || data.table?.tableNumber || data.table?.id);
-                if (incomingTable !== String(tableId)) return;
+        // backend table_${tableNumber} আর table_${tableId} দুই রুমেই ইভেন্ট পাঠায়, তাই সবগুলোতেই জয়েন করি
+        const joinTableRooms = () => {
+            const info = customerInfoRef.current || {};
+            const rooms = new Set([`table_${String(tableId)}`]);
+            if (info.tableId) rooms.add(`table_${String(info.tableId)}`);
+            if (info.tableNumber) rooms.add(`table_${String(info.tableNumber)}`);
+            rooms.forEach((room) => socket.emit('join_table', room));
+        };
 
-                const targetId = data.orderId || data.id;
+        // পেজ রিফ্রেশ / reconnect হলে আবার জয়েন + মিস হওয়া আপডেট ধরতে রি-ফেচ
+        const handleConnect = () => {
+            joinTableRooms();
+            fetchActiveOrders();
+        };
 
-                if (data.status === 'SERVED') {
-                    const served = activeOrdersRef.current.find((o) => String(o.id) === String(targetId));
-                    if (served) addServedOrder({ ...served, status: 'SERVED' });
+        if (socket.connected) joinTableRooms();
+        socket.on('connect', handleConnect);
+
+        // এই ইভেন্ট কি আমার টেবিলের? (URL tableId, DB tableId, tableNumber — যেকোনোটা মিললেই)
+        const isMyTable = (data) => {
+            const info = customerInfoRef.current || {};
+
+            const eventRestaurantId = data?.restaurantId ?? data?.table?.restaurantId;
+            const myRestaurantId = restaurantId || info.restaurantId || null;
+            if (
+                eventRestaurantId !== undefined &&
+                eventRestaurantId !== null &&
+                myRestaurantId &&
+                Number(eventRestaurantId) !== Number(myRestaurantId)
+            ) {
+                return false;
+            }
+
+            const mine = new Set(
+                [tableId, info.tableId, info.tableNumber]
+                    .filter((v) => v !== undefined && v !== null && v !== '')
+                    .map(String)
+            );
+            const incoming = [data?.tableId, data?.tableNumber, data?.table?.id, data?.table?.tableNumber]
+                .filter((v) => v !== undefined && v !== null && v !== '')
+                .map(String);
+
+            return incoming.some((v) => mine.has(v));
+        };
+
+        // order_status_updated আর orderStatusUpdated — দুটোর জন্যই একই handler
+        const handleStatusUpdate = (data) => {
+            console.log('📡 order status event:', data);
+            if (!isMyTable(data)) return;
+
+            const targetId = data.orderId ?? data.id;
+            if (targetId === undefined || targetId === null) {
+                fetchActiveOrders();
+                return;
+            }
+
+            const known = activeOrdersRef.current.find((o) => String(o.id) === String(targetId));
+
+            if (data.status === 'SERVED' && known) {
+                addServedOrder({ ...known, status: 'SERVED' });
+            }
+
+            // লিস্টে নেই এমন অর্ডারের আপডেট এলে (নতুন অর্ডার ইত্যাদি) সরাসরি রি-ফেচ
+            if (!known && data.status !== 'SERVED' && data.status !== 'CANCELLED') {
+                fetchActiveOrders();
+                return;
+            }
+
+            setActiveOrders((prev) => {
+                let updatedList;
+                if (data.status === 'SERVED' || data.status === 'CANCELLED') {
+                    updatedList = prev.filter((o) => String(o.id) !== String(targetId));
+                } else {
+                    updatedList = prev.map((o) =>
+                        String(o.id) === String(targetId)
+                            ? {
+                                ...o,
+                                status: data.status,
+                                cookingStartedAt:
+                                    data.cookingStartedAt ||
+                                    o.cookingStartedAt ||
+                                    (data.status === 'COOKING' ? new Date().toISOString() : null),
+                                estimatedMinutes: data.estimatedMinutes ?? o.estimatedMinutes
+                            }
+                            : o
+                    );
                 }
 
-                setActiveOrders((prev) => {
-                    let updatedList;
-                    if (data.status === 'SERVED' || data.status === 'CANCELLED') {
-                        updatedList = prev.filter((o) => String(o.id) !== String(targetId));
-                    } else {
-                        updatedList = prev.map((o) =>
-                            String(o.id) === String(targetId)
-                                ? {
-                                    ...o,
-                                    status: data.status,
-                                    cookingStartedAt:
-                                        data.cookingStartedAt ||
-                                        (data.status === 'COOKING' ? new Date().toISOString() : o.cookingStartedAt),
-                                    estimatedMinutes: data.estimatedMinutes || o.estimatedMinutes
-                                }
-                                : o
-                        );
-                    }
+                activeOrdersRef.current = updatedList;
+                localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updatedList));
+                return updatedList;
+            });
+        };
 
-                    localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updatedList));
-                    return updatedList;
-                });
-            };
+        // backend new_order-এ raw Prisma অর্ডার পাঠায় (orderItems), যেটা আমাদের formatted shape (items) থেকে আলাদা।
+        // তাই সরাসরি state-এ না বসিয়ে রি-ফেচ করি।
+        const handleNewOrder = (newOrder) => {
+            if (!isMyTable({ ...newOrder, tableNumber: newOrder?.table?.tableNumber ?? newOrder?.tableNumber })) {
+                return;
+            }
+            fetchActiveOrders();
+        };
 
-            const handleNewOrder = (newOrder) => {
-                const incomingTable = String(newOrder.table?.tableNumber || newOrder.tableId);
-                if (incomingTable === String(tableId)) {
-                    setActiveOrders((prev) => {
-                        const exists = prev.some((o) => String(o.id) === String(newOrder.id));
-                        const updated = exists
-                            ? prev.map((o) => (String(o.id) === String(newOrder.id) ? newOrder : o))
-                            : [newOrder, ...prev];
-                        localStorage.setItem(`cached_orders_${storageSuffix}`, JSON.stringify(updated));
-                        return updated;
-                    });
-                }
-            };
+        // ⚡ এডমিন ক্লিয়ার করলে ইনস্ট্যান্ট সকেট লগআউট
+        const handleTableCleared = () => {
+            console.log('⚡ Table cleared event received live!');
+            handleForceLogout();
+            alert('⚠️ আপনার টেবিল সেশনটি Admin কর্তৃক ক্লিয়ার করা হয়েছে!');
+        };
 
-            // ⚡ এডমিন ক্লিয়ার করলে ইনস্ট্যান্ট সকেট লগআউট
-            const handleTableCleared = () => {
-                console.log('⚡ Table cleared event received live!');
-                handleForceLogout();
-                alert('⚠️ আপনার টেবিল সেশনটি Admin কর্তৃক ক্লিয়ার করা হয়েছে!');
-            };
+        const handleMenuUpdated = (data) => {
+            if (data?.id && data.isAvailable === false) {
+                setCart((prev) => prev.filter((i) => String(i.id) !== String(data.id)));
+            }
+            fetchMenu();
+        };
 
-            const handleMenuUpdated = (data) => {
-                if (data?.id && data.isAvailable === false) {
-                    setCart((prev) => prev.filter((i) => String(i.id) !== String(data.id)));
-                }
-                fetchMenu();
-            };
+        socket.on('order_status_updated', handleStatusUpdate);
+        socket.on('orderStatusUpdated', handleStatusUpdate);
+        socket.on('new_order', handleNewOrder);
+        socket.on('table_cleared', handleTableCleared);
+        socket.on('menu_updated', handleMenuUpdated);
 
+        return () => {
+            socket.off('connect', handleConnect);
             socket.off('order_status_updated', handleStatusUpdate);
+            socket.off('orderStatusUpdated', handleStatusUpdate);
             socket.off('new_order', handleNewOrder);
             socket.off('table_cleared', handleTableCleared);
             socket.off('menu_updated', handleMenuUpdated);
-
-            socket.on('order_status_updated', handleStatusUpdate);
-            socket.on('new_order', handleNewOrder);
-            socket.on('table_cleared', handleTableCleared);
-            socket.on('menu_updated', handleMenuUpdated);
-
-            return () => {
-                socket.off('order_status_updated', handleStatusUpdate);
-                socket.off('new_order', handleNewOrder);
-                socket.off('table_cleared', handleTableCleared);
-                socket.off('menu_updated', handleMenuUpdated);
-            };
-        }
+        };
     }, [
         socket,
         tableId,
         restaurantId,
+        customerInfo.tableId,
+        customerInfo.tableNumber,
         storageSuffix,
-        restaurantParams,
+        fetchActiveOrders,
         fetchMenu,
         handleForceLogout,
         addServedOrder,
     ]);
+
+    // 🛟 ব্যাকআপ: সকেট কোনো কারণে মিস করলেও ২০ সেকেন্ডে / ট্যাবে ফিরলেই স্ট্যাটাস সিঙ্ক হবে
+    useEffect(() => {
+        if (showLoginModal) return;
+        const refresh = () => {
+            if (document.visibilityState === 'visible') fetchActiveOrders();
+        };
+        const interval = setInterval(refresh, 20000);
+        document.addEventListener('visibilitychange', refresh);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', refresh);
+        };
+    }, [showLoginModal, fetchActiveOrders]);
 
     // Login Success Callback
     const handleLoginSuccess = (info) => {
