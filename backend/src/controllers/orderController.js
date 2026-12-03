@@ -9,6 +9,31 @@ const getRestaurantId = (req) => {
   return id ? Number(id) : null;
 };
 
+// Socket helper: নির্দিষ্ট রেস্তোরাঁ, কিচেন ও টেবিল রুমে ইভেন্ট পাঠানো
+const emitToRestaurantRooms = (io, order, eventName, payload) => {
+  if (!io || !order) return;
+  const restaurantId = order.restaurantId || order.table?.restaurantId;
+  const tableNumber = order.table?.tableNumber || String(order.tableId);
+
+  let emitter = io;
+  if (restaurantId) {
+    emitter = emitter
+      .to(`restaurant_${restaurantId}`)
+      .to(`kitchen_${restaurantId}`);
+  } else {
+    emitter = emitter.to('kitchen').to('admin');
+  }
+
+  if (tableNumber) {
+    emitter = emitter.to(`table_${tableNumber}`);
+  }
+  if (order.tableId) {
+    emitter = emitter.to(`table_${order.tableId}`);
+  }
+
+  emitter.emit(eventName, payload);
+};
+
 // ১. Place / Create Order (Multiple Sub-Orders Support)
 exports.createOrder = async (req, res) => {
   try {
@@ -123,11 +148,8 @@ exports.createOrder = async (req, res) => {
 
     const io = getIO();
     if (io) {
-      io.to('kitchen')
-        .to('admin')
-        .to(`table_${targetTable.tableNumber}`)
-        .to(`table_${targetTable.id}`)
-        .emit('new_order', newOrder);
+      emitToRestaurantRooms(io, newOrder, 'new_order', newOrder);
+      emitToRestaurantRooms(io, newOrder, 'newOrder', newOrder);
     }
 
     return res.status(201).json(newOrder);
@@ -147,9 +169,13 @@ exports.updateOrderItems = async (req, res) => {
   try {
     const { id } = req.params;
     const { items, totalAmount } = req.body;
+    const reqRestaurantId = getRestaurantId(req);
 
-    const existingOrder = await prisma.order.findUnique({
-      where: { id: Number(id) },
+    const existingOrder = await prisma.order.findFirst({
+      where: {
+        id: Number(id),
+        ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+      },
       include: { table: true },
     });
 
@@ -185,12 +211,8 @@ exports.updateOrderItems = async (req, res) => {
 
     const io = getIO();
     if (io) {
-      const tNum = updatedOrder.table?.tableNumber || existingOrder.table?.tableNumber;
-      io.to('kitchen')
-        .to('admin')
-        .to(`table_${tNum}`)
-        .to(`table_${updatedOrder.tableId}`)
-        .emit('new_order', updatedOrder);
+      emitToRestaurantRooms(io, updatedOrder, 'new_order', updatedOrder);
+      emitToRestaurantRooms(io, updatedOrder, 'newOrder', updatedOrder);
     }
 
     return res.json(updatedOrder);
@@ -339,11 +361,23 @@ exports.updateOrderStatus = async (req, res) => {
     const { id, orderId } = req.params;
     const targetId = id || orderId;
     const { status, estimatedMinutes } = req.body;
+    const reqRestaurantId = getRestaurantId(req);
+
+    const existing = await prisma.order.findFirst({
+      where: {
+        id: Number(targetId),
+        ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
 
     const updateData = { status };
 
     if (status === 'COOKING') {
-      updateData.cookingStartedAt = new Date();
+      updateData.cookingStartedAt = existing.cookingStartedAt || new Date();
       if (estimatedMinutes) {
         updateData.estimatedMinutes = Number(estimatedMinutes);
       }
@@ -363,19 +397,18 @@ exports.updateOrderStatus = async (req, res) => {
       const tableNumber = updatedOrder.table?.tableNumber || String(updatedOrder.tableId);
 
       const payload = {
+        restaurantId: updatedOrder.restaurantId,
         tableId: updatedOrder.tableId,
         tableNumber,
         orderId: updatedOrder.id,
+        id: updatedOrder.id,
         status: updatedOrder.status,
         estimatedMinutes: updatedOrder.estimatedMinutes,
         cookingStartedAt: updatedOrder.cookingStartedAt,
       };
 
-      io.to('kitchen')
-        .to('admin')
-        .to(`table_${tableNumber}`)
-        .to(`table_${updatedOrder.tableId}`)
-        .emit('order_status_updated', payload);
+      emitToRestaurantRooms(io, updatedOrder, 'order_status_updated', payload);
+      emitToRestaurantRooms(io, updatedOrder, 'orderStatusUpdated', payload);
     }
 
     return res.json({ success: true, order: updatedOrder });
@@ -389,6 +422,18 @@ exports.updateOrderStatus = async (req, res) => {
 exports.cancelOrder = async (req, res) => {
   try {
     const { id } = req.params;
+    const reqRestaurantId = getRestaurantId(req);
+
+    const existing = await prisma.order.findFirst({
+      where: {
+        id: Number(id),
+        ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
 
     const updatedOrder = await prisma.order.update({
       where: { id: Number(id) },
@@ -401,17 +446,16 @@ exports.cancelOrder = async (req, res) => {
       const tableNumber = updatedOrder.table?.tableNumber || String(updatedOrder.tableId);
 
       const payload = {
+        restaurantId: updatedOrder.restaurantId,
         tableId: updatedOrder.tableId,
         tableNumber,
         orderId: updatedOrder.id,
+        id: updatedOrder.id,
         status: 'CANCELLED',
       };
 
-      io.to('kitchen')
-        .to('admin')
-        .to(`table_${tableNumber}`)
-        .to(`table_${updatedOrder.tableId}`)
-        .emit('order_status_updated', payload);
+      emitToRestaurantRooms(io, updatedOrder, 'order_status_updated', payload);
+      emitToRestaurantRooms(io, updatedOrder, 'orderStatusUpdated', payload);
     }
 
     return res.json({ success: true, message: 'Order cancelled successfully' });
@@ -425,9 +469,13 @@ exports.cancelOrder = async (req, res) => {
 exports.removeItemFromOrder = async (req, res) => {
   try {
     const { orderId, itemId } = req.params;
+    const reqRestaurantId = getRestaurantId(req);
 
-    const order = await prisma.order.findUnique({
-      where: { id: Number(orderId) },
+    const order = await prisma.order.findFirst({
+      where: {
+        id: Number(orderId),
+        ...(reqRestaurantId ? { restaurantId: reqRestaurantId } : {}),
+      },
       include: {
         table: true,
         orderItems: true,
@@ -458,6 +506,7 @@ exports.removeItemFromOrder = async (req, res) => {
       const io = getIO();
       if (io) {
         const payload = {
+          restaurantId: order.restaurantId,
           orderId: Number(orderId),
           id: Number(orderId),
           tableId: order.tableId,
@@ -465,11 +514,8 @@ exports.removeItemFromOrder = async (req, res) => {
           status: 'CANCELLED',
         };
 
-        io.to('kitchen')
-          .to('admin')
-          .to(`table_${tableNumber}`)
-          .to(`table_${order.tableId}`)
-          .emit('order_status_updated', payload);
+        emitToRestaurantRooms(io, order, 'order_status_updated', payload);
+        emitToRestaurantRooms(io, order, 'orderStatusUpdated', payload);
       }
 
       return res
@@ -499,11 +545,8 @@ exports.removeItemFromOrder = async (req, res) => {
 
     const io = getIO();
     if (io) {
-      io.to('kitchen')
-        .to('admin')
-        .to(`table_${tableNumber}`)
-        .to(`table_${order.tableId}`)
-        .emit('new_order', updatedOrder);
+      emitToRestaurantRooms(io, updatedOrder, 'new_order', updatedOrder);
+      emitToRestaurantRooms(io, updatedOrder, 'newOrder', updatedOrder);
     }
 
     return res.status(200).json({ success: true, order: updatedOrder });
