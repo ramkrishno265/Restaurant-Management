@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useSocket } from '../context/SocketContext';
+import useServiceRequests from '../hooks/useServiceRequests'; // ✅ নতুন
 import API from '../services/api';
 import Sidebar from '../components/Sidebar';
 import { Clock, DollarSign, Utensils } from 'lucide-react';
@@ -11,7 +12,6 @@ const AdminDashboard = () => {
   const [orders, setOrders] = useState([]);
   const [todaysSales, setTodaysSales] = useState(0);
   const [menuItems, setMenuItems] = useState([]);
-  const [serviceRequests, setServiceRequests] = useState([]);
 
   const getRestaurantId = () => {
     try {
@@ -23,6 +23,9 @@ const AdminDashboard = () => {
   };
 
   const restaurantId = getRestaurantId();
+
+  // ✅ Customer service request: fetch + socket join + live update সব এই হুকে
+  const { serviceRequests, setServiceRequests } = useServiceRequests(restaurantId);
 
   const fetchTodaySales = () => {
     API.get('/orders/total-sales', {
@@ -65,7 +68,10 @@ const AdminDashboard = () => {
   useEffect(() => {
     if (!socket) return;
 
-    socket.emit('join_dashboard', 'admin');
+    // ✅ সার্ভার ঘুমিয়ে উঠলে / reconnect হলে রুমে আবার জয়েন করবে
+    const joinDashboard = () => socket.emit('join_dashboard', 'admin');
+    if (socket.connected) joinDashboard();
+    socket.on('connect', joinDashboard);
 
     const handleNewOrder = (newOrder) => {
       if (restaurantId && newOrder.restaurantId && Number(newOrder.restaurantId) !== Number(restaurantId)) {
@@ -89,21 +95,15 @@ const AdminDashboard = () => {
       }
     };
 
-    const handleServiceRequest = (req) => {
-      if (restaurantId && req.restaurantId && Number(req.restaurantId) !== Number(restaurantId)) {
-        return;
-      }
-      setServiceRequests((prev) => [req, ...prev]);
-    };
+    // ❌ পুরনো handleServiceRequest এখান থেকে সরানো হয়েছে (হুক এটা সামলায়)
 
     socket.on('new_order', handleNewOrder);
     socket.on('order_status_updated', handleOrderUpdated);
-    socket.on('new_service_request', handleServiceRequest);
 
     return () => {
+      socket.off('connect', joinDashboard);
       socket.off('new_order', handleNewOrder);
       socket.off('order_status_updated', handleOrderUpdated);
-      socket.off('new_service_request', handleServiceRequest);
     };
   }, [socket, restaurantId]);
 

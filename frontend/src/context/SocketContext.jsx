@@ -11,8 +11,9 @@ export const SocketProvider = ({ children }) => {
         const newSocket = io('https://restaurant-management-qjy5.onrender.com', {
             transports: ['websocket', 'polling'],
             reconnection: true,
-            reconnectionAttempts: 5,
+            reconnectionAttempts: Infinity, // ✅ server ghumiye gele-o bar bar chesta korbe
             reconnectionDelay: 1000,
+            reconnectionDelayMax: 5000,
         });
 
         setSocket(newSocket);

@@ -1,24 +1,53 @@
 import React, { useState } from 'react';
-import { 
-  Utensils, 
-  Bell, 
-  Menu, 
-  X, 
-  User, 
-  Phone, 
-  Droplets, 
-  FileText, 
+import {
+  Utensils,
+  Bell,
+  Menu,
+  X,
+  User,
+  Phone,
+  Droplets,
+  FileText,
   HelpCircle,
-  Sparkles
+  Sparkles,
 } from 'lucide-react';
 
-const CustomerMenuBar = ({ tableId, customerInfo, onServiceRequest }) => {
+const CustomerMenuBar = ({
+  tableId,
+  tableNumber,
+  restaurantId,
+  customerInfo,
+  onServiceRequest,
+}) => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
-  const handleServiceClick = (type) => {
-    if (onServiceRequest) {
-      onServiceRequest(type);
+  const displayTable = tableNumber || tableId || '';
+
+  const handleServiceClick = (type, customLabel = '') => {
+    // ব্যাকএন্ড enum অনুযায়ী TISSUE কে OTHER + message এ রূপান্তর
+    const normalizedType = type === 'TISSUE' ? 'OTHER' : type;
+    const message =
+      customLabel ||
+      (type === 'CALL_WAITER'
+        ? 'Waiter Dakun'
+        : type === 'WATER'
+          ? 'Pani Request'
+          : type === 'TISSUE'
+            ? 'Tissue Request'
+            : '');
+
+    if (typeof onServiceRequest === 'function') {
+      onServiceRequest({
+        type: normalizedType,
+        message,
+        tableId,
+        tableNumber: displayTable,
+        restaurantId,
+      });
+    } else {
+      console.warn('onServiceRequest prop is missing in CustomerMenuBar');
     }
+
     setIsSidebarOpen(false);
   };
 
@@ -29,8 +58,9 @@ const CustomerMenuBar = ({ tableId, customerInfo, onServiceRequest }) => {
         <div className="flex items-center gap-3">
           {/* Sidebar Menu Toggle Button */}
           <button
+            type="button"
             onClick={() => setIsSidebarOpen(true)}
-            className="p-2 bg-slate-800 border border-slate-700 text-slate-200 rounded-xl hover:bg-slate-700 active:scale-95 transition"
+            className="p-2 bg-slate-800 border border-slate-700 text-slate-200 rounded-xl hover:bg-slate-700 active:scale-95 transition cursor-pointer"
             title="Open Menu Sidebar"
           >
             <Menu size={20} />
@@ -41,15 +71,16 @@ const CustomerMenuBar = ({ tableId, customerInfo, onServiceRequest }) => {
               <Utensils size={16} className="text-orange-500" /> Digital Menu
             </h1>
             <p className="text-[11px] text-slate-400">
-              Table <span className="text-orange-400 font-bold">#{tableId}</span>
+              Table <span className="text-orange-400 font-bold">#{displayTable}</span>
             </p>
           </div>
         </div>
 
         {/* Quick Waiter Call Button */}
         <button
-          onClick={() => handleServiceClick('CALL_WAITER')}
-          className="bg-orange-600/20 hover:bg-orange-600/30 border border-orange-500/30 active:scale-95 px-3 py-1.5 rounded-xl text-orange-400 transition flex items-center gap-1.5 text-xs font-bold shadow-sm"
+          type="button"
+          onClick={() => handleServiceClick('CALL_WAITER', 'Waiter Dakun')}
+          className="bg-orange-600/20 hover:bg-orange-600/30 border border-orange-500/30 active:scale-95 px-3 py-1.5 rounded-xl text-orange-400 transition flex items-center gap-1.5 text-xs font-bold shadow-sm cursor-pointer"
         >
           <Bell size={14} /> Waiter Dakun
         </button>
@@ -71,16 +102,17 @@ const CustomerMenuBar = ({ tableId, customerInfo, onServiceRequest }) => {
               <div className="flex justify-between items-center border-b border-slate-800 pb-4 mb-5">
                 <div className="flex items-center gap-2">
                   <div className="w-9 h-9 bg-orange-600/20 border border-orange-500/30 text-orange-400 rounded-xl flex items-center justify-center font-bold">
-                    #{tableId}
+                    #{displayTable}
                   </div>
                   <div>
-                    <h3 className="font-bold text-white text-sm">Table #{tableId}</h3>
+                    <h3 className="font-bold text-white text-sm">Table #{displayTable}</h3>
                     <p className="text-[10px] text-slate-400">Customer Panel</p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setIsSidebarOpen(false)}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg"
+                  className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
                 >
                   <X size={20} />
                 </button>
@@ -103,22 +135,27 @@ const CustomerMenuBar = ({ tableId, customerInfo, onServiceRequest }) => {
 
               {/* Service Actions Navigation */}
               <div className="space-y-2">
-                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider px-1">Quick Actions</p>
+                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider px-1">
+                  Quick Actions
+                </p>
                 <button
-                  onClick={() => handleServiceClick('CALL_WAITER')}
-                  className="w-full bg-slate-800 hover:bg-slate-700/80 text-slate-200 border border-slate-700 p-3 rounded-xl text-xs font-bold flex items-center gap-3 transition"
+                  type="button"
+                  onClick={() => handleServiceClick('CALL_WAITER', 'Waiter Dakun')}
+                  className="w-full bg-slate-800 hover:bg-slate-700/80 text-slate-200 border border-slate-700 p-3 rounded-xl text-xs font-bold flex items-center gap-3 transition cursor-pointer"
                 >
                   <Bell size={16} className="text-orange-400" /> Waiter Dakun
                 </button>
                 <button
-                  onClick={() => handleServiceClick('WATER')}
-                  className="w-full bg-slate-800 hover:bg-slate-700/80 text-cyan-400 border border-slate-700 p-3 rounded-xl text-xs font-bold flex items-center gap-3 transition"
+                  type="button"
+                  onClick={() => handleServiceClick('WATER', 'Pani Request')}
+                  className="w-full bg-slate-800 hover:bg-slate-700/80 text-cyan-400 border border-slate-700 p-3 rounded-xl text-xs font-bold flex items-center gap-3 transition cursor-pointer"
                 >
                   <Droplets size={16} /> Pani Request
                 </button>
                 <button
-                  onClick={() => handleServiceClick('TISSUE')}
-                  className="w-full bg-slate-800 hover:bg-slate-700/80 text-slate-300 border border-slate-700 p-3 rounded-xl text-xs font-bold flex items-center gap-3 transition"
+                  type="button"
+                  onClick={() => handleServiceClick('TISSUE', 'Tissue Request')}
+                  className="w-full bg-slate-800 hover:bg-slate-700/80 text-slate-300 border border-slate-700 p-3 rounded-xl text-xs font-bold flex items-center gap-3 transition cursor-pointer"
                 >
                   <FileText size={16} /> Tissue Request
                 </button>

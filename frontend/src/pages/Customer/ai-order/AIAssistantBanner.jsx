@@ -2,7 +2,12 @@ import React, { useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import AIAssistantModal from './AIAssistantModal';
 
-export default function AIAssistantBanner({ onAddToCart, customerName, tableId }) {
+export default function AIAssistantBanner({
+  onAddToCart,
+  customerName,
+  tableId,
+  restaurantId,
+}) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -24,6 +29,7 @@ export default function AIAssistantBanner({ onAddToCart, customerName, tableId }
           onAddToCart={onAddToCart}
           customerName={customerName}
           tableId={tableId}
+          restaurantId={restaurantId}
         />
       )}
     </>

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Bell,
   Droplets,
@@ -11,12 +11,12 @@ import {
   Loader2,
   Check,
 } from 'lucide-react';
-import API from '../../../services/api'; // আপনার api.js এর পাথ অনুযায়ী ঠিক করে নিন
+import API from '../../../services/api';
 
 /* ------------------------------------------------------------------ */
 /*  কনফিগ — backend এর সাথে মিলিয়ে এখানে বদলান                      */
 /* ------------------------------------------------------------------ */
-const ENDPOINT = '/service-requests'; // dashboard এর handleServiceRequest এও এটাই ছিল
+const ENDPOINT = '/service-requests';
 const BTN = 56; // বাটনের সাইজ (px)
 const EDGE = 12; // স্ক্রিনের কিনারা থেকে দূরত্ব
 const TOP_LIMIT = 80; // navbar এর নিচে থাকবে
@@ -116,7 +116,71 @@ const rightX = () => window.innerWidth - BTN - EDGE;
 const clampY = (y) =>
   Math.max(TOP_LIMIT, Math.min(window.innerHeight - BTN - BOTTOM_GAP, y));
 
-const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
+// ✅ Login (table session) ache kina check — token na thakle false
+const hasLoginSession = (restaurantId, tableId) => {
+  try {
+    const keys = [
+      restaurantId && tableId ? `table_token_${restaurantId}_${tableId}` : null,
+      tableId ? `table_token_${tableId}` : null,
+    ].filter(Boolean);
+    return keys.some((k) => !!localStorage.getItem(k));
+  } catch {
+    return false;
+  }
+};
+
+const FloatingServiceWidget = ({
+  tableId,
+  tableNumber,
+  restaurantId: propRestaurantId,
+}) => {
+  const resolvedContext = useMemo(() => {
+    let resolvedRestaurantId = propRestaurantId ? Number(propRestaurantId) : null;
+    let resolvedTableNumber = tableNumber || tableId || 1;
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlRestId = params.get('restaurantId');
+      if (!resolvedRestaurantId && urlRestId) {
+        resolvedRestaurantId = Number(urlRestId);
+      }
+
+      const keyCandidates = [
+        resolvedRestaurantId && tableId
+          ? `customer_table_${resolvedRestaurantId}_${tableId}`
+          : null,
+        tableId ? `customer_table_${tableId}` : null,
+        ...Object.keys(localStorage).filter((k) => k.startsWith('customer_table_')),
+      ].filter(Boolean);
+
+      for (const key of keyCandidates) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (!resolvedRestaurantId && parsed?.restaurantId) {
+          resolvedRestaurantId = Number(parsed.restaurantId);
+        }
+        if (!tableNumber && parsed?.tableNumber) {
+          resolvedTableNumber = parsed.tableNumber;
+        }
+        if (resolvedRestaurantId) break;
+      }
+    } catch {
+      // ignore storage/URL parsing errors
+    }
+
+    return {
+      restaurantId:
+        Number.isInteger(resolvedRestaurantId) && resolvedRestaurantId > 0
+          ? resolvedRestaurantId
+          : null,
+      tableNumber: resolvedTableNumber,
+    };
+  }, [propRestaurantId, tableId, tableNumber]);
+
+  const activeTableNumber = resolvedContext.tableNumber;
+  const activeRestaurantId = resolvedContext.restaurantId;
+
   const [position, setPosition] = useState(() => ({
     x: rightX(),
     y: clampY(window.innerHeight - 220),
@@ -124,13 +188,13 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [customNote, setCustomNote] = useState('');
-  const [loadingType, setLoadingType] = useState(null); // কোন রিকোয়েস্ট যাচ্ছে
-  const [sent, setSent] = useState({}); // { WATER: true } — cooldown এ থাকা রিকোয়েস্ট
-  const [toast, setToast] = useState(null); // { id, kind: 'success' | 'error', text }
+  const [loadingType, setLoadingType] = useState(null);
+  const [sent, setSent] = useState({});
+  const [toast, setToast] = useState(null);
   const [shakeKey, setShakeKey] = useState(0);
   const [burstKey, setBurstKey] = useState(0);
 
-  const posRef = useRef(position); // সবসময় সর্বশেষ position (stale closure এড়াতে)
+  const posRef = useRef(position);
   const dragRef = useRef({ active: false, moved: false, offX: 0, offY: 0, sx: 0, sy: 0 });
   const toastTimer = useRef(null);
   const cooldownTimers = useRef({});
@@ -189,7 +253,7 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
 
     if (!d.moved) {
       const dist = Math.hypot(e.clientX - d.sx, e.clientY - d.sy);
-      if (dist < DRAG_THRESHOLD) return; // ছোট কাঁপুনি = ক্লিক
+      if (dist < DRAG_THRESHOLD) return;
       d.moved = true;
       setIsDragging(true);
       setIsOpen(false);
@@ -212,7 +276,6 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
     if (d.moved) {
       setIsDragging(false);
       const p = posRef.current;
-      // কাছের কিনারায় spring-এর মতো snap
       updatePosition({
         x: p.x + BTN / 2 < window.innerWidth / 2 ? leftX() : rightX(),
         y: p.y,
@@ -232,12 +295,21 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
   /* ---------------- Request পাঠানো ---------------- */
   const handleSend = async (type, label) => {
     if (loadingType || sent[type]) return;
+
+    // ✅ Login check: session na thakle request pathano jabe na
+    if (!hasLoginSession(activeRestaurantId, tableId)) {
+      setShakeKey((k) => k + 1);
+      showToast('error', 'Age login korun, tarpor service request korun.');
+      return;
+    }
+
     setLoadingType(type);
 
     try {
       await API.post(ENDPOINT, {
+        ...(activeRestaurantId ? { restaurantId: activeRestaurantId } : {}),
         tableId,
-        tableNumber,
+        tableNumber: String(activeTableNumber),
         type,
         message: label,
       });
@@ -245,9 +317,8 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
       setIsOpen(false);
       setCustomNote('');
       setBurstKey((k) => k + 1);
-      showToast('success', `Table #${tableNumber}: "${label}" pathano hoyeche!`);
+      showToast('success', `Table #${activeTableNumber}: "${label}" pathano hoyeche!`);
 
-      // একই বাটন বারবার চাপা আটকাতে cooldown (custom note বাদে)
       if (type !== 'CUSTOM') {
         setSent((s) => ({ ...s, [type]: true }));
         clearTimeout(cooldownTimers.current[type]);
@@ -259,7 +330,8 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
     } catch (error) {
       console.error('Service request failed:', error);
       setShakeKey((k) => k + 1);
-      showToast('error', 'Request pathano shombhob hoyni. Abar chesta korun.');
+      const serverMsg = error.response?.data?.message;
+      showToast('error', serverMsg || 'Request pathano shombhob hoyni. Abar chesta korun.');
     } finally {
       setLoadingType(null);
     }
@@ -317,7 +389,6 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
           width: BTN,
           height: BTN,
           transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
-          // ড্র্যাগের সময় transition নেই (smooth follow), ছাড়লে spring snap
           transition: isDragging
             ? 'none'
             : 'transform .5s cubic-bezier(.22,1.25,.36,1)',
@@ -337,13 +408,13 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
           >
             <div className="mb-2 flex items-center justify-between border-b border-slate-800 px-2 pb-2">
               <span className="text-xs font-semibold text-orange-400">
-                Table #{tableNumber} • Quick Service
+                Table #{activeTableNumber} • Quick Service
               </span>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
                 aria-label="Close menu"
-                className="rounded-md p-0.5 text-slate-400 transition hover:rotate-90 hover:text-white"
+                className="cursor-pointer rounded-md p-0.5 text-slate-400 transition hover:rotate-90 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -359,7 +430,7 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
                     type="button"
                     disabled={!!loadingType || isSent}
                     onClick={() => handleSend(type, label)}
-                    className="fsw-item group flex w-full items-center gap-3 rounded-xl border border-transparent p-2.5 text-left transition duration-200 hover:border-orange-500/30 hover:bg-orange-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60"
+                    className="fsw-item group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-transparent p-2.5 text-left transition duration-200 hover:border-orange-500/30 hover:bg-orange-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60"
                     style={{ '--fsw-dx': itemDx, animationDelay: `${90 + i * 70}ms` }}
                   >
                     <div
@@ -410,7 +481,7 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
                 type="submit"
                 aria-label="Send note"
                 disabled={!!loadingType || !customNote.trim()}
-                className="shrink-0 rounded-lg bg-orange-600 p-2 text-white transition hover:bg-orange-500 active:scale-90 disabled:opacity-50"
+                className="shrink-0 cursor-pointer rounded-lg bg-orange-600 p-2 text-white transition hover:bg-orange-500 active:scale-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {loadingType === 'CUSTOM' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -424,7 +495,6 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
 
         {/* ---------- Floating button ---------- */}
         <div className={isDragging || isOpen ? '' : 'fsw-float'}>
-          {/* ডাকার মতো pulse ring — শুধু বন্ধ অবস্থায় */}
           {!isOpen && !isDragging && (
             <>
               <span className="fsw-ring pointer-events-none absolute inset-0 rounded-full bg-orange-500/40" />
@@ -432,7 +502,6 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
             </>
           )}
 
-          {/* রিকোয়েস্ট সফল হলে burst */}
           {burstKey > 0 && (
             <span
               key={burstKey}
@@ -462,7 +531,6 @@ const FloatingServiceWidget = ({ tableId, tableNumber = 1 }) => {
                 : 'hover:scale-105'
             }`}
           >
-            {/* Hand ↔ X : ঘুরে ঘুরে বদলায় */}
             <Hand
               className={`fsw-wave absolute h-6 w-6 transition-all duration-300 ${
                 isOpen ? 'rotate-90 scale-0 opacity-0' : 'rotate-0 scale-100 opacity-100'

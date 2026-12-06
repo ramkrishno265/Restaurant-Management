@@ -1,10 +1,41 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import API from '../../../services/api';
 import { Utensils, Check, ShoppingCart } from 'lucide-react';
 
-export default function AIAssistantModal({ onClose, onAddToCart, customerName, tableId }) {
+export default function AIAssistantModal({
+  onClose,
+  onAddToCart,
+  customerName,
+  tableId,
+  restaurantId: propRestaurantId
+}) {
   // নামের শেষে কমা/স্পেস থাকলে পরিষ্কার করে নেওয়া
   const displayName = (customerName || '').replace(/[,\s]+$/, '').trim();
+
+  // prop, URL বা localStorage থেকে সঠিক restaurantId বের করা
+  const resolvedRestaurantId = useMemo(() => {
+    if (propRestaurantId) return Number(propRestaurantId);
+
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const fromUrl = searchParams.get('restaurantId');
+      if (fromUrl) return Number(fromUrl);
+
+      const rawSession =
+        localStorage.getItem(`customer_table_${tableId}`) ||
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('customer_table_') && k.endsWith(`_${tableId}`))
+          .map((k) => localStorage.getItem(k))[0];
+
+      if (rawSession) {
+        const parsed = JSON.parse(rawSession);
+        if (parsed?.restaurantId) return Number(parsed.restaurantId);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }, [propRestaurantId, tableId]);
 
   const [inputText, setInputText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
@@ -65,14 +96,15 @@ export default function AIAssistantModal({ onClose, onAddToCart, customerName, t
     const newMessages = [...messages, { sender: 'user', text: userText }];
     setMessages(newMessages);
     setInputText('');
-    setIsLoading(true); // typing indicator শুরু
+    setIsLoading(true);
 
     try {
       const response = await API.post('/voice-order', {
         userText,
         chatHistory: newMessages,
         customerName: displayName || 'প্রিয় অতিথি',
-        tableNumber: String(tableId)
+        tableNumber: String(tableId),
+        ...(resolvedRestaurantId ? { restaurantId: resolvedRestaurantId } : {})
       });
 
       const data = response.data;
@@ -107,7 +139,7 @@ export default function AIAssistantModal({ onClose, onAddToCart, customerName, t
         { sender: 'ai', text: 'দুঃখিত, সমস্যা হয়েছে। আবার চেষ্টা করুন।' }
       ]);
     } finally {
-      setIsLoading(false); // typing indicator শেষ
+      setIsLoading(false);
     }
   };
 
@@ -126,7 +158,6 @@ export default function AIAssistantModal({ onClose, onAddToCart, customerName, t
     });
   };
 
-  // কার্টে যোগ করা
   const handleAddToCart = (prod) => {
     const qty = productQuantities[prod.id] || 1;
 
@@ -135,7 +166,6 @@ export default function AIAssistantModal({ onClose, onAddToCart, customerName, t
     setAddedItems((prev) => ({ ...prev, [prod.id]: true }));
     setProductQuantities((prev) => ({ ...prev, [prod.id]: 1 }));
 
-    // 1.5 সেকেন্ড পর বাটন আগের অবস্থায়
     setTimeout(() => {
       setAddedItems((prev) => ({ ...prev, [prod.id]: false }));
     }, 1500);

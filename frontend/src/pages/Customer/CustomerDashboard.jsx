@@ -84,6 +84,9 @@ const CustomerDashboard = () => {
         () => getSavedSession(storageSuffix, tableId)?.customer || { name: '', phone: '' }
     );
 
+    // ✅ Table number (login info te thakle seta, na hole URL-er tableId)
+    const tableNumber = customerInfo?.tableNumber || tableId;
+
     // Menu, Filter & Cart State
     const [categories, setCategories] = useState([]);
     const [searchQuery, setSearchQuery] = useState('');
@@ -250,7 +253,6 @@ const CustomerDashboard = () => {
     }, [tableId, restaurantId, storageSuffix, fetchMenu, fetchActiveOrders, handleForceLogout]);
 
     // ⚡ SOCKET: রুম জয়েন + লাইভ ইভেন্ট (আলাদা effect, তাই socket বদলালে verify/menu আবার চলবে না)
-    // ⚡ SOCKET: রুম জয়েন + লাইভ ইভেন্ট
     useEffect(() => {
         if (!socket || !tableId) return;
 
@@ -316,7 +318,6 @@ const CustomerDashboard = () => {
         };
 
         const handleStatusUpdate = (data) => {
-            console.log('📡 order status event:', data);
             if (!isMyTable(data)) return;
 
             const targetId = data.orderId ?? data.id;
@@ -442,22 +443,36 @@ const CustomerDashboard = () => {
         setShowLoginModal(false);
     };
 
-    // Service Request Handler
-    const handleServiceRequest = async (type) => {
+    // Service Request Handler (CustomerMenuBar theke object ba string duitoi accept kore)
+    const handleServiceRequest = async (payloadOrType) => {
+        if (showLoginModal) {
+            alert('Age login korun, tarpor service request korun.');
+            return;
+        }
+
+        const isObj = typeof payloadOrType === 'object' && payloadOrType !== null;
+        const rawType = isObj ? payloadOrType.type : payloadOrType;
+        const type = rawType === 'TISSUE' ? 'OTHER' : rawType;
+        const message =
+            (isObj && payloadOrType.message) ||
+            (rawType === 'TISSUE'
+                ? 'Tissue Request'
+                : rawType === 'WATER'
+                    ? 'Pani Request'
+                    : 'Waiter Dakun');
+
         try {
             await API.post('/service-requests', {
-                tableId,
-                type,
                 ...(restaurantId ? { restaurantId } : {}),
+                tableId,
+                tableNumber: String(tableNumber),
+                type,
+                message,
             });
-            const messages = {
-                CALL_WAITER: 'Waiter-ke barta pathano hoyeche!',
-                WATER: 'Pani-r botoler request pathano hoyeche!',
-                TISSUE: 'Tissue-er request pathano hoyeche!',
-            };
-            alert(messages[type] || 'Request pathano hoyeche!');
+            alert(`✅ "${message}" pathano hoyeche!`);
         } catch (err) {
-            alert('Request pathano shombhob hoyni.');
+            console.error('Service request error:', err);
+            alert(err.response?.data?.message || 'Request pathano shombhob hoyni.');
         }
     };
 
@@ -688,6 +703,8 @@ const CustomerDashboard = () => {
             {/* 2. TOP NAVBAR COMPONENT */}
             <CustomerMenuBar
                 tableId={tableId}
+                tableNumber={tableNumber}
+                restaurantId={restaurantId}
                 customerInfo={customerInfo}
                 onServiceRequest={handleServiceRequest}
             />
@@ -850,10 +867,14 @@ const CustomerDashboard = () => {
                 </div>
             </main>
 
-            <FloatingServiceWidget
-                tableId={tableId}
-                tableNumber={tableId}
-            />
+            {/* ✅ FIX: Login na korle FloatingServiceWidget render-i hobe na */}
+            {!showLoginModal && (
+                <FloatingServiceWidget
+                    tableId={tableId}
+                    tableNumber={tableNumber}
+                    restaurantId={restaurantId}
+                />
+            )}
 
             {/* 8. FLOATING BOTTOM CART BUTTON */}
             {cart.length > 0 && (

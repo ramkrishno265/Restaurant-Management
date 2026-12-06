@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   ChefHat,
   User,
@@ -58,6 +59,8 @@ const SIGNUP_ROLES = [
 ];
 
 export default function App({ onSwitchToLogin }) {
+  const navigate = useNavigate();
+
   const [selectedRole, setSelectedRole] = useState('admin');
 
   const [fullName, setFullName] = useState('');
@@ -97,6 +100,18 @@ export default function App({ onSwitchToLogin }) {
     }
     return { score: 4, label: 'Strong', color: 'bg-emerald-600', text: 'text-emerald-700' };
   }, [password]);
+
+  const redirectToAdminLogin = () => {
+    setErrorMsg('');
+    if (typeof onSwitchToLogin === 'function') {
+      onSwitchToLogin();
+    }
+    try {
+      navigate('/admin/login', { replace: true });
+    } catch {
+      window.location.assign('/admin/login');
+    }
+  };
 
   const handleRegister = async (e) => {
     e.preventDefault();
@@ -168,6 +183,9 @@ export default function App({ onSwitchToLogin }) {
         staffId: data.user?.staffId || null,
         email: data.user?.email || email.trim().toLowerCase()
       });
+
+      // Sign up সফল হলে সাথে সাথে /admin/login রুটে নেভিগেট করা
+      redirectToAdminLogin();
     } catch (err) {
       console.error('Signup request error:', err);
       const serverMessage = err.response?.data?.message;
@@ -194,10 +212,7 @@ export default function App({ onSwitchToLogin }) {
 
   const handleGoToLogin = (e) => {
     e.preventDefault();
-    setErrorMsg('');
-    if (typeof onSwitchToLogin === 'function') {
-      onSwitchToLogin();
-    }
+    redirectToAdminLogin();
   };
 
   return (
@@ -286,7 +301,7 @@ export default function App({ onSwitchToLogin }) {
 
               <div className="pt-2 flex flex-col gap-2.5">
                 <a
-                  href="#signin"
+                  href="/admin/login"
                   onClick={handleGoToLogin}
                   className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm shadow-lg shadow-slate-900/15 flex items-center justify-center gap-2 transition-all"
                 >
@@ -613,7 +628,7 @@ export default function App({ onSwitchToLogin }) {
                 <p className="text-xs text-slate-500">
                   Already have an account?{' '}
                   <a
-                    href="#signin"
+                    href="/admin/login"
                     onClick={handleGoToLogin}
                     className="font-semibold text-amber-700 hover:text-amber-600 transition-colors"
                   >
