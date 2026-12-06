@@ -28,4 +28,12 @@ app.get('/', (req, res) => {
   res.send('Restaurant Management System API Running...');
 });
 
+
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    ok: true,
+    time: new Date().toISOString(),
+  });
+});
+
 module.exports = app;
