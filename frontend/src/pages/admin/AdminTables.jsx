@@ -21,6 +21,8 @@ import {
   CreditCard,
   BadgeCheck,
   Phone,
+  Utensils,
+  UtensilsCrossed,
 } from 'lucide-react';
 
 const PAYMENT_METHODS = [
@@ -28,6 +30,55 @@ const PAYMENT_METHODS = [
   { value: 'BKASH', label: 'bKash / Nagad', icon: Smartphone },
   { value: 'CARD', label: 'Card', icon: CreditCard },
 ];
+
+// ---------- Animations (scoped, no tailwind config needed) ----------
+const AnimationStyles = () => (
+  <style>{`
+    @keyframes tbl-card-in {
+      from { opacity: 0; transform: translateY(14px) scale(0.98); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes tbl-ring {
+      0%   { transform: scale(1);   opacity: 0.55; }
+      100% { transform: scale(1.7); opacity: 0; }
+    }
+    @keyframes tbl-float {
+      0%, 100% { transform: translateY(0); }
+      50%      { transform: translateY(-2px); }
+    }
+    @keyframes tbl-modal-in {
+      from { opacity: 0; transform: scale(0.95) translateY(8px); }
+      to   { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .tbl-card-in  { animation: tbl-card-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .tbl-modal-in { animation: tbl-modal-in 0.22s ease-out both; }
+    .tbl-ring     { animation: tbl-ring 1.8s ease-out infinite; }
+    .tbl-float    { animation: tbl-float 3s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .tbl-card-in, .tbl-modal-in, .tbl-ring, .tbl-float { animation: none !important; }
+    }
+  `}</style>
+);
+
+// ---------- Table icon badge (table number-er jaygay) ----------
+const TableBadge = ({ occupied }) => (
+  <div className="relative w-12 h-12 shrink-0">
+    {occupied && (
+      <span className="tbl-ring absolute inset-0 rounded-xl border border-amber-400/60" />
+    )}
+    <div
+      className={`relative w-12 h-12 rounded-xl flex items-center justify-center border shadow-lg transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6 ${
+        occupied
+          ? 'bg-gradient-to-br from-amber-500/30 via-orange-500/20 to-rose-500/20 border-amber-400/40 text-amber-300 shadow-amber-500/20'
+          : 'bg-gradient-to-br from-emerald-500/25 via-teal-500/15 to-slate-900 border-emerald-400/30 text-emerald-300 shadow-emerald-500/10'
+      }`}
+    >
+      <span className={occupied ? '' : 'tbl-float'}>
+        {occupied ? <UtensilsCrossed size={22} strokeWidth={2.2} /> : <Utensils size={22} strokeWidth={2.2} />}
+      </span>
+    </div>
+  </div>
+);
 
 const AdminTables = () => {
   const outletContext = useOutletContext() || {};
@@ -267,7 +318,7 @@ const AdminTables = () => {
       setTables((prev) => prev.filter((t) => t.id !== id));
     } catch (err) {
       console.error('Delete table failed:', err);
-      alert(err.response?.data?.message || 'টেবিল মুছে ফেলা যায়নি।');
+      alert(err.response?.data?.message || 'টেবিল মুছে ফেলা যায়নি।');
     }
   };
 
@@ -342,6 +393,8 @@ const AdminTables = () => {
 
   return (
     <div className="space-y-6">
+      <AnimationStyles />
+
       {/* 1. HEADER */}
       <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-6 shadow-xl flex flex-wrap justify-between items-center gap-4">
         <div>
@@ -394,24 +447,32 @@ const AdminTables = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
-          {filteredTables.map((table) => (
+          {filteredTables.map((table, index) => (
             <div
               key={table.id}
-              className={`bg-slate-800 border rounded-2xl p-5 flex flex-col justify-between transition shadow-lg relative overflow-hidden group ${
+              style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}
+              className={`tbl-card-in bg-gradient-to-b from-slate-800 to-slate-800/80 border rounded-2xl p-5 flex flex-col justify-between transition duration-300 shadow-lg relative overflow-hidden group hover:-translate-y-1 hover:shadow-2xl ${
                 table.isOccupied
-                  ? 'border-amber-500/40 bg-amber-950/10'
-                  : 'border-slate-700/80 hover:border-slate-600'
+                  ? 'border-amber-500/40 bg-amber-950/10 hover:shadow-amber-500/10'
+                  : 'border-slate-700/80 hover:border-emerald-500/40 hover:shadow-emerald-500/10'
               }`}
             >
-              <div>
+              {/* soft corner glow */}
+              <div
+                className={`pointer-events-none absolute -top-12 -right-12 w-32 h-32 rounded-full blur-3xl opacity-40 transition-opacity duration-500 group-hover:opacity-70 ${
+                  table.isOccupied ? 'bg-amber-500/25' : 'bg-emerald-500/20'
+                }`}
+              />
+
+              <div className="relative">
                 {/* Header */}
-                <div className="flex justify-between items-start mb-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 bg-slate-900 border border-slate-700 rounded-xl flex items-center justify-center text-orange-400 font-extrabold text-lg">
-                      #{table.tableNumber}
-                    </div>
-                    <div>
-                      <h3 className="font-bold text-white text-base">টেবিল {table.tableNumber}</h3>
+                <div className="flex justify-between items-start mb-3 gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <TableBadge occupied={table.isOccupied} />
+                    <div className="min-w-0">
+                      <h3 className="font-bold text-white text-base truncate" title={`টেবিল ${table.tableNumber}`}>
+                        টেবিল {table.tableNumber}
+                      </h3>
                       <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
                         <Users size={14} className="text-slate-400" />
                         <span>{table.capacity} জনের সিট</span>
@@ -422,7 +483,7 @@ const AdminTables = () => {
                   <button
                     type="button"
                     onClick={() => handleDeleteTable(table.id)}
-                    className="text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-700/50 transition opacity-0 group-hover:opacity-100"
+                    className="shrink-0 text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-700/50 transition opacity-0 group-hover:opacity-100"
                     title="টেবিল মুছুন"
                   >
                     <Trash2 size={16} />
@@ -432,8 +493,12 @@ const AdminTables = () => {
                 {/* Occupied / Available */}
                 <div className="my-3">
                   {table.isOccupied ? (
-                    <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 space-y-3">
-                      <span className="text-[11px] font-extrabold text-amber-400 flex items-center gap-1">
+                    <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 space-y-3 backdrop-blur-sm">
+                      <span className="text-[11px] font-extrabold text-amber-400 flex items-center gap-1.5">
+                        <span className="relative flex h-2 w-2">
+                          <span className="tbl-ring absolute inline-flex h-full w-full rounded-full bg-amber-400" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400" />
+                        </span>
                         <XCircle size={13} /> কাস্টমার আছে (Occupied)
                       </span>
 
@@ -459,11 +524,11 @@ const AdminTables = () => {
               </div>
 
               {/* QR actions */}
-              <div className="pt-3 border-t border-slate-700/80 flex items-center gap-2 mt-2">
+              <div className="relative pt-3 border-t border-slate-700/80 flex items-center gap-2 mt-2">
                 <button
                   type="button"
                   onClick={() => copyQRLink(table.tableNumber)}
-                  className="flex-1 bg-slate-900 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition"
+                  className="flex-1 bg-slate-900 hover:bg-slate-700 text-slate-200 border border-slate-700 hover:border-orange-500/40 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition active:scale-95"
                 >
                   <QrCode size={14} className="text-orange-400" /> QR Link
                 </button>
@@ -472,7 +537,7 @@ const AdminTables = () => {
                   href={`/table/${table.tableNumber}${restaurantId ? `?restaurantId=${restaurantId}` : ''}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="bg-slate-900 hover:bg-slate-700 text-slate-400 hover:text-white border border-slate-700 p-2 rounded-xl transition"
+                  className="bg-slate-900 hover:bg-slate-700 text-slate-400 hover:text-white border border-slate-700 hover:border-orange-500/40 p-2 rounded-xl transition active:scale-95"
                   title="কাস্টমার ভিউ প্রাকদর্শন করুন"
                 >
                   <ExternalLink size={14} />
@@ -486,7 +551,7 @@ const AdminTables = () => {
       {/* 4. ADD TABLE MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 border border-slate-800 w-full max-w-md rounded-3xl p-6 shadow-2xl relative animate-in zoom-in-95 duration-200">
+          <div className="tbl-modal-in bg-slate-900 border border-slate-800 w-full max-w-md rounded-3xl p-6 shadow-2xl relative">
             <div className="flex justify-between items-center border-b border-slate-800 pb-4 mb-5">
               <h3 className="text-lg font-bold text-white flex items-center gap-2">
                 <TableIcon className="text-orange-500" size={20} /> নতুন টেবিল যুক্ত করুন
@@ -558,7 +623,7 @@ const AdminTables = () => {
           onClick={() => !isPaying && setPayTable(null)}
         >
           <div
-            className="bg-slate-900 border border-slate-800 w-full max-w-sm rounded-3xl p-6 shadow-2xl space-y-5"
+            className="tbl-modal-in bg-slate-900 border border-slate-800 w-full max-w-sm rounded-3xl p-6 shadow-2xl space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
@@ -595,7 +660,7 @@ const AdminTables = () => {
                     type="button"
                     key={value}
                     onClick={() => setPayMethod(value)}
-                    className={`flex flex-col items-center gap-1.5 py-3 rounded-xl border text-[11px] font-bold transition ${
+                    className={`flex flex-col items-center gap-1.5 py-3 rounded-xl border text-[11px] font-bold transition active:scale-95 ${
                       payMethod === value
                         ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
                         : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
