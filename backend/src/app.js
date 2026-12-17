@@ -8,6 +8,7 @@ const tableRoutes = require('./routes/tableRoutes');
 const serviceRoutes = require('./routes/serviceRoutes');
 const voiceOrderRoutes = require('./routes/voiceOrderRoutes');
 const Kitchen = require('./routes/kichen/kitchenRoutes');
+const invoiceRoutes = require('./routes/invoiceRoutes');
 
 
 const app = express();
@@ -24,6 +25,7 @@ app.use('/api/tables', tableRoutes);
 app.use('/api/service-requests', serviceRoutes);
 app.use('/api', voiceOrderRoutes);
 app.use('/api/kitchen', Kitchen);
+app.use('/api/invoices', invoiceRoutes);
 app.get('/', (req, res) => {
   res.send('Restaurant Management System API Running...');
 });

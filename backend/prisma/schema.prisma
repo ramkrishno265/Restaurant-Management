@@ -31,7 +31,15 @@ enum SubscriptionStatus {
   SUSPENDED
 }
 
-// ৩. রেস্তোরাঁ / টেন্যান্ট (প্রতিটি সাবস্ক্রাইব করা রেস্তোরাঁ বা ব্রাঞ্চ)
+// ৩. ইনভয়েস স্ট্যাটাস
+enum InvoiceStatus {
+  UNPAID
+  PAID
+  VOID
+  REFUNDED
+}
+
+// ৪. রেস্তোরাঁ / টেন্যান্ট (প্রতিটি সাবস্ক্রাইব করা রেস্তোরাঁ বা ব্রাঞ্চ)
 model Restaurant {
   id                 Int                @id @default(autoincrement())
   name               String
@@ -52,36 +60,38 @@ model Restaurant {
   categories         Category[]
   menuItems          MenuItem[]
   orders             Order[]
+  invoices           Invoice[]
   serviceRequests    ServiceRequest[]
 
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 }
 
-// ৪. ইউজার / স্টাফ টেবিল
+// ৫. ইউজার / স্টাফ টেবিল
 model User {
-  id           Int         @id @default(autoincrement())
-  fullName     String
-  email        String      @unique
-  phone        String?     @unique
-  password     String      // bcrypt দিয়ে হ্যাশ করা পাসওয়ার্ড
-  role         Role        @default(CASHIER)
-  staffId      String?     @unique
-  isActive     Boolean     @default(true)
+  id             Int         @id @default(autoincrement())
+  fullName       String
+  email          String      @unique
+  phone          String?     @unique
+  password       String      // bcrypt দিয়ে হ্যাশ করা পাসওয়ার্ড
+  role           Role        @default(CASHIER)
+  staffId        String?     @unique
+  isActive       Boolean     @default(true)
 
   // SUPER_ADMIN-এর ক্ষেত্রে null; রেস্তোরাঁ স্টাফদের ক্ষেত্রে লিংকড থাকবে
-  restaurantId Int?
-  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId   Int?
+  restaurant     Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 
-  orders       Order[]
-  lastLoginAt  DateTime?
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
+  orders         Order[]
+  issuedInvoices Invoice[]   @relation("InvoiceIssuedBy")
+  lastLoginAt    DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
 
   @@index([restaurantId])
 }
 
-// ৫. রেস্তোরাঁর টেবিল
+// ৬. রেস্তোরাঁর টেবিল
 model Table {
   id                   Int              @id @default(autoincrement())
   tableNumber          String
@@ -96,6 +106,7 @@ model Table {
   restaurant           Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 
   orders               Order[]
+  invoices             Invoice[]
   serviceRequests      ServiceRequest[]
   createdAt            DateTime         @default(now())
 
@@ -103,7 +114,7 @@ model Table {
   @@index([restaurantId])
 }
 
-// ৬. মেনু ক্যাটাগরি
+// ৭. মেনু ক্যাটাগরি
 model Category {
   id           Int        @id @default(autoincrement())
   name         String
@@ -118,12 +129,12 @@ model Category {
   @@index([restaurantId])
 }
 
-// ৭. খাবার / আইটেম
+// ৮. খাবার / আইটেম
 model MenuItem {
   id           Int         @id @default(autoincrement())
   name         String
   description  String?
-  price        Decimal     @db.Decimal(10, 2) // টাকার হিসেবে Float-এর চেয়ে Decimal নিরাপদ
+  price        Decimal     @db.Decimal(10, 2) // টাকার হিসেবে Float-এর চেয়ে Decimal নিরাপদ
   imageUrl     String?
   isAvailable  Boolean     @default(true)
 
@@ -139,16 +150,54 @@ model MenuItem {
   @@index([restaurantId, categoryId])
 }
 
-// ৮. অর্ডার
+// ৯. ইনভয়েস / বিল
+model Invoice {
+  id              Int           @id @default(autoincrement())
+  invoiceNumber   String        @unique // যেমন: INV-DHK01-20261217-0001
+
+  restaurantId    Int
+  restaurant      Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  tableId         Int?
+  table           Table?        @relation(fields: [tableId], references: [id], onDelete: SetNull)
+
+  sessionToken    String?       // নির্দিষ্ট কাস্টমার সেশনের বিল ট্র্যাক করার জন্য
+
+  subtotal        Decimal       @db.Decimal(10, 2)
+  discountAmount  Decimal       @default(0) @db.Decimal(10, 2)
+  vatAmount       Decimal       @default(0) @db.Decimal(10, 2)
+  serviceCharge   Decimal       @default(0) @db.Decimal(10, 2)
+  grandTotal      Decimal       @db.Decimal(10, 2)
+
+  status          InvoiceStatus @default(UNPAID)
+  paymentMethod   String?       // CASH, BKASH, NAGAD, CARD ইত্যাদি
+  paidAt          DateTime?
+
+  issuedById      Int?
+  issuedBy        User?         @relation("InvoiceIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+
+  orders          Order[]
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([restaurantId, status])
+  @@index([sessionToken])
+}
+
+// ১০. অর্ডার
 model Order {
   id               Int         @id @default(autoincrement())
-  
+
   restaurantId     Int
   restaurant       Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 
   tableId          Int
   table            Table       @relation(fields: [tableId], references: [id], onDelete: Cascade)
-  
+
+  invoiceId        Int?
+  invoice          Invoice?    @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
   sessionToken     String?     // নির্দিষ্ট কাস্টমারের বিল ট্র্যাক করার জন্য
 
   status           OrderStatus @default(PENDING)
@@ -171,10 +220,11 @@ model Order {
   processedBy      User?       @relation(fields: [processedById], references: [id], onDelete: SetNull)
 
   @@index([restaurantId, status])
-  @@index([tableId, sessionToken]) // সেশন অনুযায়ী দ্রুত বিল বের করার ইনডেক্স
+  @@index([tableId, sessionToken]) // সেশন অনুযায়ী দ্রুত বিল বের করার ইনডেক্স
+  @@index([invoiceId])
 }
 
-// ৯. অর্ডার স্ট্যাটাস
+// ১১. অর্ডার স্ট্যাটাস
 enum OrderStatus {
   PENDING
   COOKING
@@ -183,7 +233,7 @@ enum OrderStatus {
   CANCELLED
 }
 
-// ১০. অর্ডারের ভেতরের আইটেমসমূহ
+// ১২. অর্ডারের ভেতরের আইটেমসমূহ
 model OrderItem {
   id         Int      @id @default(autoincrement())
   orderId    Int
@@ -194,10 +244,10 @@ model OrderItem {
   unitPrice  Decimal  @db.Decimal(10, 2)
 }
 
-// ১১. সার্ভিস রিকোয়েস্ট
+// ১৩. সার্ভিস রিকোয়েস্ট
 model ServiceRequest {
   id           Int           @id @default(autoincrement())
-  
+
   restaurantId Int
   restaurant   Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 

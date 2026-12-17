@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import API from '../../services/api';
 import { useSocket } from '../../context/SocketContext';
+import InvoiceModal from './InvoiceModal';
 import {
   Table as TableIcon,
   Plus,
@@ -23,6 +24,7 @@ import {
   Phone,
   Utensils,
   UtensilsCrossed,
+  Printer,
 } from 'lucide-react';
 
 const PAYMENT_METHODS = [
@@ -114,6 +116,9 @@ const AdminTables = () => {
   const [payTable, setPayTable] = useState(null);
   const [payMethod, setPayMethod] = useState('CASH');
   const [isPaying, setIsPaying] = useState(false);
+
+  // Invoice modal state
+  const [invoiceTable, setInvoiceTable] = useState(null);
 
   // ---------- Bill fetch ----------
   const fetchBill = useCallback(
@@ -386,6 +391,16 @@ const AdminTables = () => {
           >
             <RotateCcw size={13} /> Clear Table
           </button>
+
+          {orderCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setInvoiceTable(table)}
+              className="col-span-2 bg-slate-900 hover:bg-slate-700 border border-slate-700 hover:border-orange-500/40 active:scale-95 text-slate-200 text-xs font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition"
+            >
+              <Printer size={13} className="text-orange-400" /> Print Invoice
+            </button>
+          )}
         </div>
       </div>
     );
@@ -693,6 +708,15 @@ const AdminTables = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* 6. INVOICE MODAL */}
+      {invoiceTable && (
+        <InvoiceModal
+          table={invoiceTable}
+          restaurantId={restaurantId}
+          onClose={() => setInvoiceTable(null)}
+        />
       )}
     </div>
   );
