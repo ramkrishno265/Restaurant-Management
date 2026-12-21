@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import API from '../../services/api';
+import AddRecipeModal from './addRecipeModal';
 import {
   Utensils,
   Plus,
@@ -13,7 +14,8 @@ import {
   X,
   Check,
   Tag,
-  AlertCircle
+  AlertCircle,
+  ChefHat
 } from 'lucide-react';
 
 const AdminMenu = () => {
@@ -30,6 +32,7 @@ const AdminMenu = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [busyItemId, setBusyItemId] = useState(null);
   const [feedbackError, setFeedbackError] = useState('');
+  const [recipeItem, setRecipeItem] = useState(null);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -103,14 +106,14 @@ const AdminMenu = () => {
     } catch (err) {
       console.error('Toggle Availability Error:', err);
       setFeedbackError(
-        err.response?.data?.message || 'স্টক স্ট্যাটাস আপডেট করা যায়নি। ডাটাবেস সংযোগ যাচাই করুন।'
+        err.response?.data?.message || 'স্টক স্ট্যাটাস আপডেট করা যায়নি। ডাটাবেস সংযোগ যাচাই করুন।'
       );
     } finally {
       setBusyItemId(null);
     }
   };
 
-  // Submit Handler (Create / Update — ব্যর্থ হলে UI-তে কিছু যোগ বা পরিবর্তন হবে না)
+  // Submit Handler (Create / Update)
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.name.trim() || formData.price === '' || Number(formData.price) < 0) {
@@ -145,6 +148,8 @@ const AdminMenu = () => {
         const createdItem = res.data?.item || res.data;
 
         setMenuItems((prev) => [createdItem, ...prev]);
+        // নতুন আইটেমের পরপরই রেসিপি দেওয়ার modal খুলবে
+        setRecipeItem(createdItem);
       }
 
       setIsModalOpen(false);
@@ -153,7 +158,7 @@ const AdminMenu = () => {
       console.error('Save Menu Item Error:', err);
       setFeedbackError(
         err.response?.data?.message ||
-          'ডাটাবেসে আইটেমটি সেভ করা যায়নি। দয়া করে আবার চেষ্টা করুন।'
+          'ডাটাবেসে আইটেমটি সেভ করা যায়নি। দয়া করে আবার চেষ্টা করুন।'
       );
     } finally {
       setIsSubmitting(false);
@@ -177,7 +182,7 @@ const AdminMenu = () => {
     } catch (err) {
       console.error('Delete Menu Item Error:', err);
       setFeedbackError(
-        err.response?.data?.message || 'ডাটাবেস থেকে আইটেমটি মুছে ফেলা যায়নি।'
+        err.response?.data?.message || 'ডাটাবেস থেকে আইটেমটি মুছে ফেলা যায়নি।'
       );
     } finally {
       setBusyItemId(null);
@@ -220,7 +225,7 @@ const AdminMenu = () => {
         </button>
       </div>
 
-      {/* Error Alert Banner (Modal বন্ধ থাকা অবস্থায় কোনো অপারেশন ফেইল করলে) */}
+      {/* Error Alert Banner */}
       {!isModalOpen && feedbackError && (
         <div className="bg-rose-950/60 border border-rose-500/40 text-rose-200 px-4 py-3 rounded-xl text-sm flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -345,6 +350,15 @@ const AdminMenu = () => {
                     <button
                       type="button"
                       disabled={isItemBusy}
+                      onClick={() => setRecipeItem(item)}
+                      className="px-2.5 py-2 bg-orange-500/10 hover:bg-orange-500/20 text-orange-400 rounded-xl border border-orange-500/30 text-xs font-bold flex items-center gap-1 transition disabled:opacity-50"
+                      title="রেসিপি ও ingredient"
+                    >
+                      <ChefHat size={15} /> রেসিপি
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isItemBusy}
                       onClick={() => handleOpenModal(item)}
                       className="p-2 bg-slate-900 hover:bg-slate-700 text-slate-300 rounded-xl border border-slate-700 transition disabled:opacity-50"
                       title="সম্পাদনা করুন"
@@ -368,7 +382,12 @@ const AdminMenu = () => {
         </div>
       )}
 
-      {/* 4. CREATE / EDIT ITEM MODAL */}
+      {/* 4. RECIPE MODAL */}
+      {recipeItem && (
+        <AddRecipeModal item={recipeItem} onClose={() => setRecipeItem(null)} />
+      )}
+
+      {/* 5. CREATE / EDIT ITEM MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-800 w-full max-w-lg rounded-3xl p-6 shadow-2xl relative animate-in zoom-in-95 duration-200">

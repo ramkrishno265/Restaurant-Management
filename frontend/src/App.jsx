@@ -12,6 +12,7 @@ import AdminTables from './pages/admin/AdminTables';
 import SignUpPage from './pages/SuperAdmin/signupPage';
 import CustomerDashboard from './pages/Customer/CustomerDashboard';
 import KitchenOrders from './pages/kitchen/KitchenOrders';
+import AdminStock from './pages/admin/AdminStock';
 
 function App() {
   return (
@@ -37,6 +38,7 @@ function App() {
               <Route path="menu" element={<AdminMenu />} />
               <Route path="requests" element={<AdminRequests />} />
               <Route path="tables" element={<AdminTables />} />
+              <Route path="stock" element={<AdminStock />} />
             </Route>
           </Route>
 

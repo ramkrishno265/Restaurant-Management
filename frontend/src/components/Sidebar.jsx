@@ -9,7 +9,8 @@ import {
   ChefHat,
   ChevronRight,
   Menu,
-  X
+  X,
+  Package
 } from 'lucide-react';
 
 const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0, onLogout }) => {
@@ -46,7 +47,7 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0, onLogout }) => {
     }
 
     setIsOpen(false);
-    // আপনার অ্যাপের লগইন রাউট যদি '/admin/login' বা '/' হয়, প্রয়োজন অনুযায়ী সেটি ব্যবহার করুন
+    // আপনার অ্যাপের লগইন রাউট যদি '/admin/login' বা '/' হয়, প্রয়োজন অনুযায়ী সেটি ব্যবহার করুন
     navigate('/login', { replace: true });
   };
 
@@ -74,6 +75,11 @@ const Sidebar = ({ pendingOrdersCount = 0, requestsCount = 0, onLogout }) => {
       path: '/admin/tables',
       label: 'Table Management',
       icon: Table,
+    },
+    {
+      path: '/admin/stock',
+      label: 'Stock Management',
+      icon: Package,
     },
   ];
 
