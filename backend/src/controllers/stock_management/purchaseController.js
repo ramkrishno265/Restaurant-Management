@@ -56,4 +56,52 @@ const createPurchase = handle(async (req, res, restaurantId) => {
   res.status(201).json(result);
 });
 
-module.exports = { listPurchases, listSuppliers, createPurchase };
+// একবারে পুরো বাজার: সব সেভ হবে, না হলে কিছুই না
+const createBulkPurchase = handle(async (req, res, restaurantId) => {
+  const items = req.body.items;
+  if (!Array.isArray(items) || !items.length || items.length > 50) throw fail(400, "১ থেকে ৫০টা item দিন");
+  const phone = String(req.body.supplierPhone || "").replace(/\D/g, "");
+  const supplierName = req.body.supplierName?.trim();
+  if ((phone || supplierName) && !(phone.length >= 6 && phone.length <= 15)) throw fail(400, "Supplier-এর সঠিক number দিন");
+
+  const result = await prisma.$transaction(async (tx) => {
+    let supplier = null;
+    if (phone) {
+      supplier = await tx.supplier.findUnique({ where: { restaurantId_phone: { restaurantId, phone } } });
+      if (!supplier) {
+        if (!supplierName) throw fail(400, "নতুন supplier-এর নাম দিন");
+        supplier = await tx.supplier.create({ data: { restaurantId, phone, name: supplierName } });
+      }
+    }
+
+    const purchases = [];
+    const ingredients = [];
+    for (const item of items) {
+      const quantity = Number(item.quantity);
+      const totalCost = Number(item.totalCost);
+      const name = item.name?.trim();
+      if (!name || !(quantity > 0) || !(totalCost >= 0) || !["GM", "ML", "PCS"].includes(item.baseUnit))
+        throw fail(400, "প্রতিটা item-এর নাম, পরিমাণ আর দাম দিন");
+
+      let found = item.ingredientId
+        ? await tx.ingredient.findFirst({ where: { id: Number(item.ingredientId), restaurantId } })
+        : await tx.ingredient.findFirst({ where: { restaurantId, name: { equals: name, mode: "insensitive" } } });
+      if (!found) found = await tx.ingredient.create({ data: { restaurantId, name, baseUnit: item.baseUnit } });
+      if (found.baseUnit !== item.baseUnit) throw fail(400, `"${found.name}"-এর unit মিলছে না`);
+
+      const ingredient = await tx.ingredient.update({ where: { id: found.id }, data: { stockQty: { increment: quantity } } });
+      const purchase = await tx.purchase.create({
+        data: { restaurantId, ingredientId: found.id, quantity, totalCost, supplierId: supplier?.id, supplier: supplier?.name },
+        include: { ingredient: true },
+      });
+      await tx.stockMovement.create({ data: { restaurantId, ingredientId: found.id, quantity, note: "Purchase" } });
+      purchases.push(purchase);
+      ingredients.push(ingredient);
+    }
+    return { purchases, ingredients, supplier };
+  }, { maxWait: 10000, timeout: 60000 });
+
+  res.status(201).json(result);
+});
+
+module.exports = { listPurchases, listSuppliers, createPurchase, createBulkPurchase };

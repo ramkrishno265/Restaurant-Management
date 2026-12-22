@@ -7,6 +7,7 @@ const router = Router();
 
 router.get("/suppliers", verifyAdmin, purchase.listSuppliers);
 router.get("/purchases", verifyAdmin, purchase.listPurchases);
+router.post("/purchases/bulk", verifyAdmin, purchase.createBulkPurchase);
 router.post("/:id/purchase", verifyAdmin, purchase.createPurchase);
 router.get("/", verifyAdmin, ing.listIngredients);
 router.post("/", verifyAdmin, ing.createIngredient);
